@@ -23,7 +23,7 @@ imports a vendor SDK.
 | Backend | Cost | Install | Use |
 |---|---|---|---|
 | `OllamaBackend` | free, local | none (stdlib `urllib` to `localhost:11434`) | default; runs `qwen2.5-coder:14b` |
-| `AnthropicBackend` | paid API | `pip install 'plumbline[judge]'` | high-fidelity ceiling (`claude-opus-5-5`) |
+| `AnthropicBackend` | paid API | `uv pip install -e ".[judge]"` from a clone | high-fidelity ceiling (`claude-opus-5-5`) |
 
 Both are thin. Writing your own is one method:
 

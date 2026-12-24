@@ -1,6 +1,7 @@
 """Phase 1 recorder behavior, driven test-first against a synthetic CC fixture."""
 
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -325,6 +326,16 @@ def test_cli_validate_returns_nonzero_on_invalid_trace() -> None:
         ],
     }
     assert _validate(bad, str(SCHEMA)) == 1
+
+
+def test_cli_validate_without_jsonschema_points_at_a_local_install(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    assert _validate({}, None) == 1
+    err = capsys.readouterr().err
+    assert "uv pip install -e '.[validate]'" in err
+    assert "plumbline[" not in err
 
 
 def test_cli_record_writes_validated_output(tmp_path: Path) -> None:

@@ -50,7 +50,10 @@ def _validate(trace: dict, schema_arg: str | None) -> int:
     try:
         from jsonschema import Draft202012Validator  # noqa: PLC0415 - optional dep, lazy by design
     except ImportError:
-        sys.stderr.write("--validate needs jsonschema (install plumbline[validate])\n")
+        sys.stderr.write(
+            "--validate needs jsonschema; from a Plumbline clone, run: "
+            "uv pip install -e '.[validate]'\n"
+        )
         return 1
     if schema_arg:
         schema = json.loads(Path(schema_arg).read_text(encoding="utf-8"))

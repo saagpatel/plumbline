@@ -4,12 +4,14 @@ Tested with a fake backend (no model, no network) so the interface and the
 trace-grounding are pinned without the optional Anthropic dependency.
 """
 
+import sys
 from pathlib import Path
 
 import pytest
 
 from plumbline.scorer.judge import (
     DEFAULT_ANTHROPIC_MODEL,
+    AnthropicBackend,
     JudgeVerdict,
     OllamaBackend,
     build_prompt,
@@ -243,3 +245,12 @@ def test_judge_run_passes_grounded_prompt_to_backend() -> None:
     assert isinstance(verdict, JudgeVerdict)
     assert verdict.meta_decision_ok is True
     assert "rate-limit guard" in captured["prompt"]
+
+
+def test_missing_anthropic_points_at_a_local_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    # `plumbline` on PyPI is an unrelated project, so the hint must install from a clone.
+    monkeypatch.setitem(sys.modules, "anthropic", None)
+    with pytest.raises(RuntimeError) as err:
+        AnthropicBackend()("prompt")
+    assert "uv pip install -e '.[judge]'" in str(err.value)
+    assert "plumbline[" not in str(err.value)

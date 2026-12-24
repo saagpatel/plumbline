@@ -28,7 +28,7 @@ Google ADK). The gap is the **intersection** none of them fills:
 ### Stack
 
 Python 3.11+, zero runtime dependencies, and a committed `uv.lock`. The deterministic scorer runs
-offline. Optional validation uses `plumbline[validate]`; model-backed judging is separate and opt-in.
+offline. Optional validation uses the `validate` extra; model-backed judging is separate and opt-in.
 
 ### Known risks
 
@@ -68,7 +68,8 @@ Install and run the scorer in one step with `uv`:
 uv run plumbline score run.plumbline.json cases/my-case.json
 ```
 
-Or install once and run directly:
+Or install once from a clone and run directly. Plumbline is not published on PyPI; the `plumbline`
+package there is an unrelated project.
 
 ```sh
 uv pip install -e .

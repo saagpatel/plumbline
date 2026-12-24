@@ -202,7 +202,7 @@ def judge_run(trace: Trace, backend: JudgeBackend, *, enrich_trace: bool = True)
 
 @dataclass(frozen=True)
 class AnthropicBackend:
-    """Reference JudgeBackend using the Anthropic SDK (install plumbline[judge]).
+    """Reference JudgeBackend using the Anthropic SDK (needs the ``judge`` extra).
 
     The core never imports this path; ``anthropic`` is imported lazily so the
     zero-dep core is unaffected when the extra isn't installed.
@@ -215,7 +215,10 @@ class AnthropicBackend:
         try:
             import anthropic  # noqa: PLC0415  # ty: ignore[unresolved-import]
         except ImportError as exc:
-            msg = "The Anthropic judge backend needs the extra: pip install 'plumbline[judge]'"
+            msg = (
+                "The Anthropic judge backend needs the judge extra; from a Plumbline clone, run: "
+                "uv pip install -e '.[judge]'"
+            )
             raise RuntimeError(msg) from exc
 
         with anthropic.Anthropic() as client:

@@ -23,7 +23,7 @@ requires = ["uv_build>=0.13.0,<0.15.0"]
 build-backend = "uv_build"
 
 [tool.uv]
-# Dependabot brings its own uv (0.13.7 in December 2026). A higher floor stops its updates.
+# Dependabot brings its own uv (0.13.7 in December 2026). A higher floor would stop its Python updates, security ones included.
 required-version = ">=0.13.0"
 # GHSA-6q48-6c7w-9gw2: patch certifi in the optional judge dependency tree.
 constraint-dependencies = ["certifi>=2026.10.18"]

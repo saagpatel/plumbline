@@ -115,10 +115,9 @@ detect every wrapper. A direct command's success describes the tool call only.
 
 A sole foreground result can set `tool.output.failure_hint` even on a direct call.
 The recorder checks for a positive failure or error count in the last 8192 characters
-of each output field, including up to 16 trailing text blocks. If the window cuts
-a line, scanning resumes at the next line. For a single long line it resumes at
-a field separator or a whitespace-delimited number. It ignores ANSI
-color codes in those slices. The hint looks for same-line counts such as
+of each output field, including up to 16 trailing text blocks. Up to 256 preceding
+characters provide context for a split word, qualifier or ANSI color code. Matches
+cannot start in that context. ANSI colors are ignored. The hint looks for same-line counts such as
 `2 failed`, `1 tests failed`, `Failures: 1` and `errors=1`. It excludes unittest's
 `expected failures` field. This is a text heuristic. It does not infer a runner's
 overall verdict or recognize every summary format. The judge sees a caution,

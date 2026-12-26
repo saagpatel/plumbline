@@ -129,3 +129,74 @@ def test_shared_launch_id_with_failed_sibling_does_not_credit_shell(tmp_path):
     step = record_session(path)["steps"][1]
     assert step["status"] is None
     assert "ended_at" not in step
+
+
+def _rewrite(tmp_path, rows):
+    path = tmp_path / "changed.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    return record_session(path)
+
+
+def test_only_individual_launch_evidence_persists(tmp_path):
+    _record(tmp_path, "pytest", {"backgroundTaskId": "task"}, run_in_background=True)
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    other = {"type": "tool_use", "name": "Bash", "id": "other", "input": {"command": "pwd"}}
+    reply = {"type": "tool_result", "tool_use_id": "other", "is_error": False}
+    rows[0]["message"]["content"].append(other)
+    rows[1]["message"]["content"].append(reply)
+    first, second = _rewrite(tmp_path, rows)["steps"][1:3]
+    assert first["attributes"]["tool.background"]
+    assert "tool.background" not in second["attributes"]
+    assert second["status"] is None
+    assert "ended_at" not in second
+    rows.append(
+        {
+            **rows[1],
+            "uuid": "later",
+            "timestamp": "2026-01-01T00:00:09Z",
+            "message": {"content": [reply]},
+            "toolUseResult": {"exitCode": 0},
+        }
+    )
+    first, second = _rewrite(tmp_path, rows)["steps"][1:3]
+    assert first["status"] is None
+    assert "ended_at" not in first
+    assert second["status"] == "ok"
+    assert second["ended_at"] == rows[-1]["timestamp"]
+
+
+def test_requested_launch_without_ack(tmp_path):
+    _record(tmp_path, "pytest", {}, run_in_background=True)
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    step = _rewrite(tmp_path, rows[:1])["steps"][1]
+    assert step["attributes"]["tool.background"]
+    assert step["status"] is None
+    assert "ended_at" not in step
+
+
+@pytest.mark.parametrize("task_id", [None, "", "  "])
+def test_missing_id_is_not_a_launch(tmp_path, task_id):
+    step = _record(tmp_path, "pwd", {"backgroundTaskId": task_id, "exitCode": 0})["steps"][1]
+    assert step["status"] == "ok"
+    assert step["ended_at"]
+    assert "tool.background" not in step["attributes"]
+
+
+@pytest.mark.parametrize(("command", "expected"), [("pytest|tail", None), ("./check", "ok")])
+@pytest.mark.parametrize("source", ["stdout", "stderr", "output", "content", "blocks"])
+def test_only_hint_reaches_prompt(tmp_path, command, expected, source):
+    output = "PRIVATE_FIXTURE 3 failed"
+    _record(tmp_path, command, {"exitCode": 0})
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    block = rows[-1]["message"]["content"][0]
+    if source == "content":
+        block["content"] = output
+    elif source == "blocks":
+        block["content"] = [{"type": "text", "text": output}]
+    else:
+        rows[-1]["toolUseResult"][source] = output
+    trace = _rewrite(tmp_path, rows)
+    assert trace["steps"][1]["status"] == expected
+    prompt = build_prompt(Trace.from_dict(trace))
+    assert "output mentions failures, attribution unknown" in prompt
+    assert "PRIVATE_FIXTURE" not in json.dumps(trace) + prompt

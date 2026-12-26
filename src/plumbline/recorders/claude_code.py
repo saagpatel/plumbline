@@ -225,6 +225,8 @@ def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_i
             "tool.arguments": inp,
             "tool.result.kind": _RESULT_KIND.get(name, "other"),
         }
+        if name in ("Bash", "Shell") and _as_dict(inp).get("run_in_background"):
+            attrs["tool.background"] = True
         kind = "tool_call"
     step = _base_step(block_id, kind, ev, sub_id, ts)
     step["status"] = None
@@ -249,15 +251,38 @@ def _masked_exit(command: object) -> bool:
     )
 
 
+def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
+    """Inspect bounded text only. Do not copy the output into the trace."""
+    content = block.get("content")
+    outputs = [result.get(k) for k in ("stdout", "stderr", "output")]
+    if isinstance(content, list):
+        outputs.extend(
+            item.get("text")
+            for item in content[-16:]
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    else:
+        outputs.append(content)
+    return any(
+        isinstance(output, str)
+        and re.search(r"\b[1-9][0-9]*\s+(?:failed|errors?)\b", output[-8192:], re.IGNORECASE)
+        for output in outputs
+    )
+
+
+def _launch_receipt(result: JsonObj) -> bool:
+    task_id = result.get("backgroundTaskId")
+    return isinstance(task_id, str) and bool(task_id.strip())
+
+
 def _record_status(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bool) -> None:
     result = _as_dict(ev.get("toolUseResult"))
     attrs = step["attributes"]
     shell = attrs.get("gen_ai.tool.name") in ("Bash", "Shell")
-    args = _as_dict(attrs.get("tool.arguments"))
-    if shell and (args.get("run_in_background") or "backgroundTaskId" in result):
-        # Even a shared launch receipt rules out assuming foreground completion.
+    launch = shell and _launch_receipt(result)
+    if launch and sole_result:
         attrs["tool.background"] = True
-    if result.get("interrupted"):
+    if result.get("interrupted") and (sole_result or not shell):
         step["status"] = "interrupted"
     elif block.get("is_error") or (
         sole_result
@@ -266,23 +291,17 @@ def _record_status(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: b
     ):
         step["status"] = "error"
     elif shell and step["status"] in ("error", "interrupted"):
-        # A repeated acknowledgement must not overwrite a known failure.
         return
-    elif attrs.get("tool.background"):
-        # TaskOutput is a separate action. Task IDs alone cannot join the two.
+    elif attrs.get("tool.background") or launch or (shell and result.get("interrupted")):
+        # Shared evidence withholds success here without claiming which call launched.
         step["status"] = None
         step.pop("ended_at", None)
         return
-    elif shell and _masked_exit(args.get("command")):
-        step["status"] = None
-        if sole_result and any(
-            isinstance(output, str)
-            and re.search(r"\b[1-9][0-9]*\s+(?:failed|errors?)\b", output[-8192:], re.IGNORECASE)
-            for output in (result.get("stdout"), result.get("stderr"), result.get("output"))
-        ):
-            attrs["tool.output.failure_hint"] = True
     else:
-        step["status"] = "ok"
+        args = _as_dict(attrs.get("tool.arguments"))
+        step["status"] = None if shell and _masked_exit(args.get("command")) else "ok"
+    if shell and sole_result and not attrs.get("tool.background") and _failure_hint(block, result):
+        attrs["tool.output.failure_hint"] = True
     step["ended_at"] = ev.get("timestamp")
 
 

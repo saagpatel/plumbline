@@ -240,6 +240,26 @@ def _nonzero_integer_exit(value: object) -> bool:
     ) and value != 0
 
 
+def _failed_exit(result: JsonObj) -> bool:
+    return any(_nonzero_integer_exit(result.get(k)) for k in ("exitCode", "exit_code"))
+
+
+def _masked_exit(command: object) -> bool:
+    """Conservative syntax screen, including quoted operators, not a shell parser."""
+    return (
+        not isinstance(command, str)
+        or not command.strip()
+        or bool(re.search(r"[|;&<>\n\r!\\\x60$(){}]|^\s*(?:time|coproc)\b", command))
+        or bool(
+            re.match(
+                r"\s*(?:(?:[A-Za-z_]\w*=\S*|command|builtin|--|-p)\s+)*"
+                r"""(?:eval|'eval'|"eval")(?:\s|$)""",
+                command,
+            )
+        )
+    )
+
+
 def _merge_result(
     tool_steps: dict[str, JsonObj], block: JsonObj, ev: JsonObj, *, sole_result: bool = True
 ) -> None:
@@ -247,14 +267,14 @@ def _merge_result(
     if step is None:
         return
     result = _as_dict(ev.get("toolUseResult"))
+    attrs = step["attributes"]
+    shell = attrs.get("gen_ai.tool.name") in ("Bash", "Shell")
     if result.get("interrupted"):
         step["status"] = "interrupted"
-    elif block.get("is_error") or (
-        sole_result
-        and step["attributes"].get("tool.result.kind") == "bash"
-        and _nonzero_integer_exit(result.get("exitCode"))
-    ):
+    elif block.get("is_error") or (sole_result and shell and _failed_exit(result)):
         step["status"] = "error"
+    elif shell and _masked_exit(_as_dict(attrs.get("tool.arguments")).get("command")):
+        step["status"] = None
     else:
         step["status"] = "ok"
     step["ended_at"] = ev.get("timestamp")

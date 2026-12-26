@@ -23,7 +23,7 @@ from typing import Any
 
 from plumbline.recorders.background import Background
 from plumbline.scrub import scrub_obj
-from plumbline.shell import direct, is_shell, mentions_failure
+from plumbline.shell import direct, execution_args, is_shell, mentions_failure
 
 PLUMBLINE_VERSION = "0.1.0"
 HARNESS_NAME = "claude-code"
@@ -246,7 +246,7 @@ class _Calls:
     """Pair calls within one source file, session and agent before display scrubbing."""
 
     def __init__(self, events: list[JsonObj], boundaries: set[int]) -> None:
-        self.commands: dict[tuple[str, str, str], int] = {}
+        self.commands: dict[str, int] = {}
         self.pending: dict[tuple[int, str], JsonObj] = {}
         self.background = Background()
         # Pairing must not depend on which conflicting block appeared first.
@@ -290,7 +290,19 @@ class _Calls:
         if is_shell(attrs) and isinstance(command, str):
             # Preserve equality without storing new copies of command text or paths.
             attrs["tool.command.direct"] = direct(command)
-            identity = (command, str(ev.get("cwd", "")), str(args.get("cwd", "")))
+            context_fields = (
+                "cwd",
+                "workdir",
+                "working_directory",
+                "workingDirectory",
+                "working_dir",
+                "workDir",
+                "env",
+                "environment",
+                "shell",
+            )
+            context = {k: ev[k] for k in context_fields if k in ev}
+            identity = json.dumps([context, execution_args(args)], sort_keys=True)
             attrs["tool.command.group"] = self.commands.setdefault(identity, len(self.commands))
         if attrs.get("gen_ai.tool.name") == "TaskOutput" and key in self.pending:
             self.background.request(ctx, step["step_id"], args)
@@ -323,7 +335,7 @@ class _Calls:
             or shared_exit
         ):
             self.background.unassigned(ctx, shared)
-        for block, uid in zip(results, ids, strict=True):
+        for position, (block, uid) in enumerate(zip(results, ids, strict=True)):
             step = self.pending.pop((ctx, uid), None)
             if step is not None:
                 if ambiguous and not block.get("is_error"):
@@ -333,6 +345,7 @@ class _Calls:
                     # repair from a batch with no per-command exit association.
                     step["attributes"]["tool.shared_failure"] = True
                 step["attributes"]["tool.result_index"] = idx
+                step["attributes"]["tool.result_block"] = position
                 _merge_result(step, block, ev, sole_result=len(results) == 1)
                 _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)
 
@@ -354,7 +367,12 @@ def _merge_result(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bo
     if result.get("interrupted"):
         step["status"] = "interrupted"
     elif block.get("is_error") or (
-        sole_result and is_shell(step["attributes"]) and _failed_exit(result)
+        sole_result
+        and (
+            is_shell(step["attributes"])
+            or step["attributes"].get("gen_ai.tool.name") == "TaskOutput"
+        )
+        and _failed_exit(result)
     ):
         step["status"] = "error"
     else:
@@ -371,22 +389,24 @@ def _merge_result(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bo
 def _observe_shell(
     background: Background, scope: int, step: JsonObj, ev: JsonObj, *, sole_result: bool
 ) -> None:
-    if step["status"] != "ok":
-        return
     attrs = step["attributes"]
     args = _as_dict(attrs.get("tool.arguments"))
     shared = _as_dict(ev.get("toolUseResult"))
     result = shared if sole_result else {}
+    if is_shell(attrs) and (args.get("run_in_background") or shared.get("backgroundTaskId")):
+        attrs["tool.background"] = True
+    if step["status"] != "ok":
+        return
     if is_shell(attrs):
-        if args.get("run_in_background") or shared.get("backgroundTaskId"):
+        if attrs.get("tool.background"):
             background.launch(scope, step, result)
         elif not direct(args.get("command")):
             # An aggregate shell success cannot certify the individual stages.
             step["status"] = None
             if mentions_failure(result.get("stdout")):
                 attrs["tool.output.failure_hint"] = True
-    elif attrs.get("gen_ai.tool.name") == "TaskOutput" and not _failed_exit(result):
-        background.poll(scope, step["step_id"], result, ev.get("timestamp"))
+    elif attrs.get("gen_ai.tool.name") == "TaskOutput":
+        background.poll(scope, step, result)
 
 
 def _blocking_identities(events: list[JsonObj]) -> list[tuple[str, str] | None]:

@@ -485,4 +485,139 @@ def test_alternate_exit_spelling_cannot_hide_error(tmp_path):
     assert _step(tmp_path, events)["status"] == "error"
     poll = _poll(exitCode=0)
     poll[1]["toolUseResult"]["exit_code"] = 3
-    assert _step(tmp_path, _launch() + poll)["status"] is None
+    calls = Trace.from_dict(_record(tmp_path, _launch() + poll)).steps_of_kind("tool_call")
+    assert [s.status for s in calls] == [None, "error"]
+
+
+@pytest.mark.parametrize("reverse_calls", [True, False])
+@pytest.mark.parametrize("failure_last", [True, False])
+def test_receipt_blocks_break_ties_independently_of_call_order(
+    tmp_path, reverse_calls, failure_last
+):
+    args = {"command": "pytest"}
+    x, failed = _pair("fail", "Bash", args, error=True)
+    y, passed = _pair("pass", "Bash", args)
+    events = [y, x] if reverse_calls else [x, y]
+    first, second = (passed, failed) if failure_last else (failed, passed)
+    first["message"]["content"] += second["message"]["content"]
+    events.append(first)
+    events += _pair("edit", "Edit", {}) + _pair("retry", "Bash", args)
+    trace = Trace.from_dict(_record(tmp_path, events))
+    assert bool(infer_decisions(trace)) is failure_last
+
+
+def test_interruption_ends_a_repair_episode(tmp_path):
+    args = {"command": "pytest"}
+    events = (
+        _pair("fail", "Bash", args, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("stopped", "Bash", args, {"interrupted": True})
+        + _pair("retry", "Bash", args)
+    )
+    assert not infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+
+
+@pytest.mark.parametrize("tool", ["Edit", "Write", "MultiEdit", "Read"])
+def test_different_target_or_another_edit_is_not_verification(tmp_path, tool):
+    events = (
+        _pair("fail", tool, {"file_path": "a"}, error=True)
+        + _pair("edit", "Write", {"file_path": "b"})
+        + _pair("retry", tool, {"file_path": "c"})
+    )
+    assert not infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+
+
+def test_scrubbed_legacy_path_can_hide_a_pipe(tmp_path):
+    raw = _record(tmp_path, _pair("legacy", "Bash", {"command": "pytest /home/example|cat"}))
+    action = next(s for s in raw["steps"] if s["step_id"] == "legacy")
+    action["attributes"].pop("tool.command.direct")
+    action["attributes"].pop("tool.command.group")
+    action["status"] = "ok"
+    assert "Bash(command=pytest ~) -> unknown" in build_prompt(Trace.from_dict(raw))
+
+
+@pytest.mark.parametrize("duplicate", ["step_id", "gen_ai.tool.call.id"])
+@pytest.mark.parametrize("repeated", ["edit", "retry"])
+def test_imported_evidence_requires_unique_ids(tmp_path, duplicate, repeated):
+    args = {"command": "pytest"}
+    raw = _record(
+        tmp_path,
+        _pair("fail", "Bash", args, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Bash", args),
+    )
+    for s in raw["steps"]:
+        if s["kind"] != "tool_call":
+            continue
+        a = s["attributes"]
+        s["attributes"] = {
+            k: v
+            for k, v in a.items()
+            if k in ("gen_ai.tool.name", "gen_ai.tool.call.id", "tool.arguments")
+        }
+        if s["step_id"] == repeated:
+            target = s if duplicate == "step_id" else s["attributes"]
+            target[duplicate] = "fail"
+    trace = Trace.from_dict(raw)
+    assert not infer_decisions(trace)
+    assert (
+        next(
+            n
+            for n in trace.path()
+            if n.step_id == ("fail" if duplicate == "step_id" else repeated) and n.status != "error"
+        ).status
+        is None
+    )
+
+
+def test_terminal_position_replaces_ack_even_without_timestamps(tmp_path):
+    events = _launch() + _pair("edit", "Edit", {}) + _poll(exitCode=0)
+    _record(tmp_path, events)
+    for e in events:
+        e.pop("timestamp")
+    path = tmp_path / "synthetic.jsonl"
+    path.write_text("\n".join(map(json.dumps, events)))
+    launch = next(s for s in record_session(path)["steps"] if s["step_id"] == "launch")
+    assert launch["attributes"]["tool.result_index"] == 5
+    assert launch["attributes"]["tool.result_block"] == 0
+
+
+def test_legacy_observed_completion_order(tmp_path):
+    args = {"command": "pytest"}
+    a, failed = _pair("fail", "Bash", args, error=True)
+    b, passed = _pair("pass", "Bash", args)
+    raw = _record(
+        tmp_path, [a, b, passed, failed, *_pair("edit", "Edit", {}), *_pair("retry", "Bash", args)]
+    )
+    for step in raw["steps"]:
+        for k in ("tool.result_index", "tool.call_index", "tool.result_block"):
+            step["attributes"].pop(k, None)
+    assert len(infer_decisions(Trace.from_dict(raw))) == 1
+
+
+@pytest.mark.parametrize("field", ["cwd", "workdir", "working_directory", "env"])
+@pytest.mark.parametrize("source", ["request", "event", "legacy"])
+def test_execution_context_is_part_of_command_identity(tmp_path, field, source):
+    first = _pair("first", "Shell", {"command": "pytest"}, error=True)
+    last = _pair("last", "Shell", {"command": "pytest"})
+    for pair, value in ((first, "a"), (last, "b")):
+        dest = pair[0] if source == "event" else pair[0]["message"]["content"][0]["input"]
+        dest[field] = {"PROFILE": value} if field == "env" else value
+    raw = _record(tmp_path, first + _pair("edit", "Edit", {}) + last)
+    if source == "legacy":
+        for step in raw["steps"]:
+            step["attributes"].pop("tool.command.group", None)
+    assert not infer_decisions(Trace.from_dict(raw))
+
+
+@pytest.mark.parametrize("exitcode", [0, 1])
+def test_background_terminal_ends_but_cannot_verify_foreground_episode(tmp_path, exitcode):
+    args = {"command": "pytest"}
+    events = (
+        _pair("error", "Bash", args, error=True)
+        + _pair("edit", "Edit", {})
+        + _launch()
+        + _poll(exitCode=exitcode)
+        + _pair("pass", "Bash", args)
+    )
+    assert not infer_decisions(Trace.from_dict(_record(tmp_path, events)))

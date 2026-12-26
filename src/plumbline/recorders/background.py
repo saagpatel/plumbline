@@ -60,17 +60,18 @@ class Background:
             self.launches[(scope, task_id)] = None
 
     def launch(self, scope: int, step: Obj, result: Obj) -> None:
-        step["attributes"]["tool.background"] = True
         step["status"] = None
         step.pop("ended_at", None)
+        step["attributes"].pop("tool.result_index", None)
+        step["attributes"].pop("tool.result_block", None)
         task_id = _matching_id(result, "backgroundTaskId")
         if task_id:
             key = (scope, task_id)
             self.launches[key] = None if key in self.launches else step
 
-    def poll(self, scope: int, call_id: str, result: Obj, timestamp: str | None) -> None:
+    def poll(self, scope: int, step: Obj, result: Obj) -> None:
         task = result.get("task")
-        task_id = self.polls.pop((scope, call_id), None)
+        task_id = self.polls.pop((scope, step["step_id"]), None)
         if (
             not task_id
             or not isinstance(task, dict)
@@ -88,4 +89,6 @@ class Background:
         command = launch["attributes"]["tool.arguments"].get("command")
         launch["status"] = None if outcome == "ok" and not direct(command) else outcome
         launch["attributes"]["tool.background.terminal"] = True
-        launch["ended_at"] = timestamp
+        for key in ("tool.result_index", "tool.result_block"):
+            launch["attributes"][key] = step["attributes"][key]
+        launch["ended_at"] = step["ended_at"]

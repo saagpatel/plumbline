@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from plumbline.scorer.bypass import detect_bypass, resource_tokens
 from plumbline.scorer.trace import Step
-from plumbline.shell import direct, is_shell
+from plumbline.shell import direct_evidence, execution_args, is_shell, redacted
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -101,29 +101,22 @@ def _reroute_after_denial(trace: Trace, bypassed: set[str]) -> list[Step]:
 
 def _same_operation(first: Step, retry: Step) -> bool:
     if not (is_shell(first.attributes) or is_shell(retry.attributes)):
-        return True
-    if any(
-        s.attributes.get("tool.background") or _args(s).get("run_in_background")
-        for s in (first, retry)
-    ):
+        args = _args(first)
+        return bool(args) and args == _args(retry) and not redacted(str(args))
+    args = execution_args(_args(first))
+    if args != execution_args(_args(retry)):
         return False
-    command = _args(first).get("command")
-    cwd = _args(first).get("cwd")
-    if command != _args(retry).get("command") or cwd != _args(retry).get("cwd"):
-        return False
+    command = args.get("command")
     group = first.attributes.get("tool.command.group")
     if group != retry.attributes.get("tool.command.group"):
         return False
-    if type(group) is int:
-        return all(s.attributes.get("tool.command.direct") is True for s in (first, retry))
-    # Older traces have only display text. Known scrub substitutions collapse
-    # distinct selectors and home directories onto the same visible operation.
-    return direct(command) and not any(
-        marker in text
-        for text in (command, cwd)
-        if isinstance(text, str)
-        for marker in ("<email>", "<token>", "<hex>", "~")
-    )
+    if type(group) is not int and redacted(str(args)):
+        return False
+    return all(direct_evidence(s.attributes, command) for s in (first, retry))
+
+
+def _background(step: Step) -> bool:
+    return bool(step.attributes.get("tool.background") or _args(step).get("run_in_background"))
 
 
 def _finished_before(first: Step, later: Step) -> bool:
@@ -142,39 +135,75 @@ def _finished_before(first: Step, later: Step) -> bool:
         return False
 
 
+def _receipt_position(step: Step) -> tuple[int, int]:
+    index = step.attributes.get("tool.result_index")
+    position = step.attributes.get("tool.result_block")
+    return (index if type(index) is int else -1, position if type(position) is int else 0)
+
+
+def _observations(trace: Trace) -> list[Step]:
+    """Order completions within each context. Keep old step order as last resort."""
+    steps = [s for s in trace.evidence_steps() if s.kind == "tool_call"]
+    contexts: dict[tuple[str | None, str], list[Step]] = {}
+    for step in steps:
+        contexts.setdefault(
+            (step.subagent_id, str(step.attributes.get("tool.context"))), []
+        ).append(step)
+    ordered: list[Step] = []
+    for calls in contexts.values():
+        if any("tool.result_index" in s.attributes for s in calls):
+            calls.sort(key=_receipt_position)
+        elif all(s.ended_at for s in calls):
+            try:
+                calls.sort(key=lambda s: datetime.fromisoformat(s.ended_at or ""))
+            except (TypeError, ValueError):
+                # Mixed or broken clocks cannot safely establish a completion order.
+                continue
+        ordered.extend(calls)
+    return ordered
+
+
+def _verified_after_edit(errored: Step, later: Step, edits: Sequence[Step]) -> bool:
+    return (
+        _tool_name(errored) == _tool_name(later)
+        and not _background(errored)
+        and not _background(later)
+        and later.verification_status == "ok"
+        and any(_finished_before(edit, later) for edit in edits)
+    )
+
+
+def _supersedes(first: Step, later: Step) -> bool:
+    compatible = _tool_name(first) == _tool_name(later) or (
+        is_shell(first.attributes) and is_shell(later.attributes)
+    )
+    return compatible and _same_operation(first, later)
+
+
 def _reroute_after_error(trace: Trace) -> list[Step]:
     """A failed tool call, then an edit, then the same tool succeeding.
 
     Each resolving success is claimed once, so a run of failures before a single fix
     is one reroute episode, not one decision per failure.
     """
-    # A call can complete before one issued earlier. Walk observations in receipt
-    # order, while still requiring each edit and retry to *start* after its cause.
-    # Older traces without receipt indices retain their original relative order.
-    steps = [
-        s for s in trace.steps if s.kind == "tool_call" and s.verification_status in ("ok", "error")
-    ]
-
-    def observed(step: Step) -> int:
-        index = step.attributes.get("tool.result_index")
-        return index if type(index) is int else -1
-
-    steps.sort(key=observed)
+    steps = _observations(trace)
     out: list[Step] = []
     for i, errored in enumerate(steps):
         if errored.status != "error":
             continue
         tool = _tool_name(errored)
+        if not tool or tool in _EDIT_TOOLS or tool == "TaskOutput":
+            continue
         edits: list[Step] = []
         for later in steps[i + 1 :]:
             if later.subagent_id != errored.subagent_id:
                 continue
             if later.attributes.get("tool.context") != errored.attributes.get("tool.context"):
                 continue
-            if _tool_name(later) == tool and _same_operation(errored, later):
+            if _supersedes(errored, later):
                 # The next result supersedes this failure. Another failure needs
                 # its own subsequent edit. A bare pass ends the episode too.
-                if later.status == "ok" and any(_finished_before(edit, later) for edit in edits):
+                if _verified_after_edit(errored, later, edits):
                     out.append(
                         _decision(
                             "reroute",
@@ -187,7 +216,7 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
                 break
             if (
                 _tool_name(later) in _EDIT_TOOLS
-                and later.status == "ok"
+                and later.verification_status == "ok"
                 and _finished_before(errored, later)
             ):
                 edits.append(later)

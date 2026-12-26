@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 # Only exempt a quoted pattern at a known filter position. Quoted shell scripts
 # and execution wrappers can still hide a pipeline inside a single argument.
-_FILTER = re.compile(r"""(?:pytest\s+-k|go\s+test\s+-run)\s+(['"])[\w.^$| -]+\1(?:\s+[\w./-]+)*""")
+_FILTER = re.compile(r"""(?:pytest\s+-k|go\s+test\s+-run)\s+(['"])[\w.^$| -]+\1(?:\s+[\w./~-]+)*""")
 
 
 def direct(command: object) -> bool:
@@ -20,6 +20,30 @@ def direct(command: object) -> bool:
     return bool(_FILTER.fullmatch(command.strip())) or not re.search(
         r"[|;&!(){}\x60]|\b(?:eval|coproc)\b", command
     )
+
+
+def redacted(value: object) -> bool:
+    """Scrub replacements can conceal both identity and shell operators."""
+    return isinstance(value, str) and any(
+        marker in value for marker in ("<email>", "<token>", "<hex>", "~")
+    )
+
+
+def execution_args(args: Mapping[str, object]) -> dict[str, object]:
+    """Keep execution options such as environment, directory and shell."""
+    return {
+        k: v for k, v in args.items() if k not in ("description", "timeout", "run_in_background")
+    }
+
+
+def direct_evidence(attrs: Mapping[str, object], command: object) -> bool:
+    if not isinstance(command, str) or not command.strip():
+        return False
+    # New traces classify the input before scrubbing can swallow operators.
+    # Visible compound syntax still overrides an inconsistent imported flag.
+    if "tool.command.direct" in attrs:
+        return attrs["tool.command.direct"] is True and direct(command)
+    return not redacted(command) and direct(command)
 
 
 def is_shell(attrs: Mapping[str, object]) -> bool:

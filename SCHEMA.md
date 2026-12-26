@@ -131,15 +131,22 @@ the judge requires `tool.background.terminal` for background success, including
 when reading older launch records. Reading a trace never changes its saved status.
 
 The recorder assigns trace-local ordinals to contexts (`tool.context`) and shell
-commands with their available working directory (`tool.command.group`) before display
+commands with their available working directory and execution options (`tool.command.group`) before display
 scrubbing. These ordinals reveal equality within a trace without storing extra command
 text or paths. The scorer requires a successful intervening edit and the same direct,
 foreground shell command before inferring a repair. Call and result event indices (`tool.call_index` and
 `tool.result_index`) preserve receipt order even if timestamps tie or are absent. Older traces without these attributes use visible command
-text, agent context and step order. A visible scrub marker without a group cannot
+text, agent context and available completion times or step order. A visible scrub marker without a group cannot
 establish identity. New traces retain the pre-scrub syntax classification in
 `tool.command.direct`. The next attributable result for the same operation ends the episode in receipt
-order. A new failure requires a new edit. Repeated call or receipt IDs in one
+order, including an interruption. Within a message the result block position
+(`tool.result_block`) breaks ties. A pending launch has no terminal receipt
+index. A matching poll supplies that index on completion. A new failure
+requires a new edit. An edit or task poll cannot verify another operation.
+The terminal result of a matching background command ends an episode without
+receiving foreground verification credit. Identity includes supplied command
+arguments except for the description, timeout and background flag. No inference
+can account for an unrecorded change to the shell environment. Repeated call or receipt IDs in one
 context cannot support credit, even if they appear in separate messages.
 A failed edit cannot own a shared shell exit. Even when a uniquely flagged failed
 shell explains a batch failure, sibling results (`tool.shared_failure`) cannot

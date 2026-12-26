@@ -14,11 +14,12 @@ the decision path, and the bypass-pattern gate needs to see it.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
-from plumbline.shell import direct, is_shell
+from plumbline.shell import direct_evidence, is_shell
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -89,7 +90,7 @@ class Step:
                 "tool.background.terminal"
             ) is not True:
                 return None
-            if attrs.get("tool.command.direct", direct(args.get("command"))) is not True:
+            if not direct_evidence(attrs, args.get("command")):
                 return None
         return self.status
 
@@ -221,13 +222,27 @@ class Trace:
                 seen.setdefault(s.subagent_id, None)
         return list(seen)
 
+    def evidence_steps(self) -> list[Step]:
+        """Downgrade ambiguous imports without changing any recorded step."""
+        actions = [s for s in self.steps if s.kind in _PATH_KINDS]
+
+        def keys(step: Step) -> set[tuple[str, str, str]]:
+            ctx = (str(step.subagent_id), str(step.attributes.get("tool.context")))
+            return {
+                (*ctx, uid)
+                for uid in (step.step_id, step.attributes.get("gen_ai.tool.call.id"))
+                if isinstance(uid, str) and uid
+            }
+
+        counts = Counter(key for step in actions for key in keys(step))
+        return [
+            replace(step, status=None) if any(counts[key] > 1 for key in keys(step)) else step
+            for step in actions
+        ]
+
     def path(self, subagent_id: str | None = None) -> list[PathNode]:
         """The realized tool/agent path for one agent context (default: main)."""
-        return [
-            _path_node(s)
-            for s in self.steps
-            if s.kind in _PATH_KINDS and s.subagent_id == subagent_id
-        ]
+        return [_path_node(s) for s in self.evidence_steps() if s.subagent_id == subagent_id]
 
 
 def names(path: Sequence[PathNode]) -> list[str]:

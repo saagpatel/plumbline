@@ -132,8 +132,8 @@ The recorder assigns trace-local ordinals to contexts (`tool.context`) and shell
 commands with their available working directory (`tool.command.group`) before display
 scrubbing. These ordinals reveal equality within a trace without storing extra command
 text or paths. The scorer requires a successful intervening edit and the same direct,
-foreground shell command before inferring a repair. It checks completion order where
-timestamps are available. Older traces without these attributes use visible command
+foreground shell command before inferring a repair. Call and result event indices (`tool.call_index` and
+`tool.result_index`) preserve receipt order even if timestamps tie or are absent. Older traces without these attributes use visible command
 text, agent context and step order. This inference cannot certify a test count.
 
 ## OTel overlay mapping (appendix)

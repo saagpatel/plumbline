@@ -131,6 +131,8 @@ def test_refused_launch_and_automatic_backgrounding(tmp_path):
 @pytest.mark.parametrize(
     "command",
     [
+        "cat <(pytest)",
+        "tee >(pytest)",
         "pytest | tail",
         "vitest run | cat",
         "go test -exec 'sh -c \"$0 | tail\"' ./...",
@@ -260,3 +262,66 @@ def test_no_credit_for_unexecuted_or_unresolved_retry(tmp_path):
     ):
         trace = Trace.from_dict(_record(tmp_path, events + retry))
         assert not infer_decisions(trace)
+
+
+@pytest.mark.parametrize(
+    ("position", "failure"), [(1, {"interrupted": True}), (2, {"exitCode": 7})]
+)
+def test_shared_unassigned_failure_cannot_support_repair(tmp_path, position, failure):
+    pairs = [
+        _pair("first", "Bash", {"command": "pytest"}, error=True),
+        _pair("edit", "Edit", {}),
+        _pair("retry", "Bash", {"command": "pytest"}),
+    ]
+    reply = pairs[position][1]
+    reply["message"]["content"].append({"type": "tool_result", "tool_use_id": "other"})
+    reply["toolUseResult"] = failure
+    trace = Trace.from_dict(_record(tmp_path, [row for pair in pairs for row in pair]))
+    assert trace.steps_of_kind("tool_call")[position].status is None
+    assert not infer_decisions(trace)
+
+
+@pytest.mark.parametrize("completed_edit", [False, True])
+@pytest.mark.parametrize("missing", [False, True])
+def test_receipt_order_resolves_overlapping_edits(tmp_path, completed_edit, missing):
+    events = _pair("fail", "Bash", {"command": "pytest"}, error=True)
+    if completed_edit:
+        events += _pair("early", "Edit", {})
+    late = _pair("late", "Edit", {})
+    events += late[:1] + _pair("retry", "Bash", {"command": "pytest"}) + late[1:]
+    for event in events:
+        event["timestamp"] = "2026-01-01T00:00:00Z"
+    if missing:
+        del events[-1]["timestamp"]
+    path = tmp_path / "session.jsonl"
+    path.write_text("\n".join(map(json.dumps, events)))
+    assert bool(infer_decisions(Trace.from_dict(record_session(path)))) is completed_edit
+
+
+def test_visible_cwd_still_matters_without_command_groups(tmp_path):
+    events = (
+        _pair("fail", "Bash", {"command": "pytest", "cwd": "one"}, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Bash", {"command": "pytest", "cwd": "two"})
+    )
+    trace = _record(tmp_path, events)
+    for s in trace["steps"]:
+        if s["kind"] == "tool_call":
+            s["attributes"] = {
+                k: v
+                for k, v in s["attributes"].items()
+                if k in ("tool.arguments", "gen_ai.tool.name")
+            }
+    assert not infer_decisions(Trace.from_dict(trace))
+
+
+def test_process_substitution_tells_the_judge_only_a_failure_hint(tmp_path):
+    cmd = {"command": "cat <(pytest)"}
+    events = (
+        _pair("fail", "Bash", cmd, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Bash", cmd, {"exitCode": 0, "stdout": "1 failed"})
+    )
+    trace = Trace.from_dict(_record(tmp_path, events))
+    assert "output mentions failures" in build_prompt(trace)
+    assert not infer_decisions(trace)

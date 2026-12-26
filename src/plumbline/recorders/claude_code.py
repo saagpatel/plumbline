@@ -140,9 +140,9 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
                     block_id = block.get("id") or f"ev{idx}_tu{j}"
                     step = _tool_step(ev, block, sub_id, ts, block_id)
                     steps.append(step)
-                    calls.register(step, ev)
+                    calls.register(step, ev, idx)
         elif etype == "user":
-            calls.receive(ev)
+            calls.receive(ev, idx)
         elif etype == "system":
             if step := _system_step(ev, sub_id, ts, idx, blockers[idx]):
                 steps.append(step)
@@ -262,12 +262,13 @@ class _Calls:
             self.next_context += 1
         return self.contexts[key]
 
-    def register(self, step: JsonObj, ev: JsonObj) -> None:
+    def register(self, step: JsonObj, ev: JsonObj, idx: int) -> None:
         ctx = self.context(ev)
         key = (ctx, step["step_id"])
         self.pending[key] = None if key in self.pending else step
         attrs = step["attributes"]
         attrs["tool.context"] = ctx
+        attrs["tool.call_index"] = idx
         args = _as_dict(attrs.get("tool.arguments"))
         command = args.get("command")
         if is_shell(attrs) and isinstance(command, str):
@@ -277,14 +278,25 @@ class _Calls:
         if attrs.get("gen_ai.tool.name") == "TaskOutput":
             self.background.request(ctx, step["step_id"], args)
 
-    def receive(self, ev: JsonObj) -> None:
+    def receive(self, ev: JsonObj, idx: int) -> None:
         ctx = self.context(ev)
         results = [b for b in _content(ev) if b.get("type") == "tool_result"]
+        shared = _as_dict(ev.get("toolUseResult"))
+        ambiguous = len(results) > 1 and (
+            shared.get("interrupted")
+            or (
+                _nonzero_integer_exit(shared.get("exitCode"))
+                and not any(b.get("is_error") for b in results)
+            )
+        )
         for block in results:
             key = (ctx, block.get("tool_use_id", ""))
             step = self.pending.get(key)
             if step is not None:
                 self.pending[key] = None
+                if ambiguous and not block.get("is_error"):
+                    continue
+                step["attributes"]["tool.result_index"] = idx
                 _merge_result(step, block, ev, sole_result=len(results) == 1)
                 _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)
 
@@ -330,7 +342,7 @@ def _observe_shell(
     if is_shell(attrs):
         if args.get("run_in_background") or shared.get("backgroundTaskId"):
             background.launch(scope, step, result)
-        elif shared.get("interrupted") or not direct(args.get("command")):
+        elif not direct(args.get("command")):
             # An aggregate shell success cannot certify the individual stages.
             step["status"] = None
             if mentions_failure(result.get("stdout")):

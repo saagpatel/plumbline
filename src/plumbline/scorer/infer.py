@@ -111,11 +111,18 @@ def _same_operation(first: Step, retry: Step) -> bool:
     return (
         direct(command)
         and command == _args(retry).get("command")
+        and _args(first).get("cwd") == _args(retry).get("cwd")
         and first.attributes.get("tool.command.group") == retry.attributes.get("tool.command.group")
     )
 
 
 def _finished_before(first: Step, later: Step) -> bool:
+    received = first.attributes.get("tool.result_index")
+    issued = later.attributes.get("tool.call_index")
+    if (received is not None or issued is not None) and (
+        type(received) is not int or type(issued) is not int or received >= issued
+    ):
+        return False
     if first.ended_at is None:
         # Older traces can supply just step order and statuses.
         return True
@@ -138,7 +145,7 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
         if errored.kind != "tool_call" or errored.status != "error":
             continue
         tool = _tool_name(errored)
-        edited: Step | None = None
+        edits: list[Step] = []
         for later in steps[i + 1 :]:
             if later.subagent_id != errored.subagent_id or later.kind != "tool_call":
                 continue
@@ -146,14 +153,13 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
                 continue
             if _tool_name(later) in _EDIT_TOOLS:
                 if later.status == "ok" and _finished_before(errored, later):
-                    edited = later
+                    edits.append(later)
             elif (
-                edited is not None
-                and _finished_before(edited, later)
-                and _tool_name(later) == tool
+                _tool_name(later) == tool
                 and later.status == "ok"
                 and _same_operation(errored, later)
                 and later.step_id not in claimed
+                and any(_finished_before(edit, later) for edit in edits)
             ):
                 claimed.add(later.step_id)
                 out.append(

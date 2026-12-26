@@ -8,6 +8,7 @@ from plumbline.recorders.claude_code import record_session
 from plumbline.scorer.infer import infer_decisions
 from plumbline.scorer.judge import build_prompt
 from plumbline.scorer.trace import Trace
+from plumbline.span_to_test import _validate_trace
 
 
 def _pair(uid, name, args, result=None, *, error=False):
@@ -395,6 +396,9 @@ def test_unbound_late_id_still_invalidates_completion(tmp_path, content):
         ("pytest |& tail", False),
         ("pytest # &", False),
         ("coproc pytest", True),
+        ("rg coproc README.md", False),
+        ("true && coproc pytest", True),
+        ("echo coproc", False),
     ],
 )
 def test_shell_background_boundary(tmp_path, command, asynchronous):
@@ -438,3 +442,72 @@ def test_shared_exit_keeps_positions_but_not_status_or_background_end(tmp_path):
         assert call["attributes"]["tool.result_block"] == i
     assert "ended_at" not in calls[-1]
     assert "tool.result_index" not in calls[-1]["attributes"]
+
+
+def test_later_poll_only_batch_preserves_observed_failure(tmp_path):
+    before = _launch() + _poll("failed", exitCode=9)
+    a, combined = _poll("again", exitCode=0)
+    b, other = _poll("more", exitCode=0)
+    combined["toolUseResult"]["backgroundTaskId"] = "task"
+    combined["message"]["content"] += other["message"]["content"]
+    assert _step(tmp_path, [*before, a, b, combined]) == _step(tmp_path, before)
+    assert _step(tmp_path, before)["status"] == "error"
+
+
+def _hook(uid):
+    return {
+        "type": "system",
+        "subtype": "stop_hook_summary",
+        "toolUseID": uid,
+        "preventedContinuation": True,
+    }
+
+
+def test_repeated_source_calls_leave_no_ambiguous_hook_edge(tmp_path):
+    events = _pair("same", "Bash", {"command": "pytest"}) + _pair(
+        "same", "Bash", {"command": "make"}
+    )
+    events.append(_hook("same"))
+    raw = _record(tmp_path, events)
+    _validate_trace(raw)
+    assert raw == _record(tmp_path, events)
+    hook = next(s for s in raw["steps"] if s["kind"] == "hook")
+    assert not hook.get("caused_by")
+    assert "harness.hook.target_step_id" not in hook["attributes"]
+    tools = [s for s in raw["steps"] if s["kind"] == "tool_call"]
+    assert len({s["step_id"] for s in tools}) == 2
+    assert all(s["status"] is None for s in tools)
+
+
+def test_same_source_ids_in_separate_files_keep_local_edges(tmp_path):
+    sub = tmp_path / "synthetic" / "subagents"
+    sub.mkdir(parents=True)
+    for where, cmd in ((tmp_path, "pytest"), (sub, "make")):
+        events = _pair("same", "Bash", {"command": cmd}, error=cmd == "make")
+        events.append(_hook("same"))
+        events[2]["parentUuid"] = "u0"
+        _record(where, events)
+    raw = record_session(tmp_path / "synthetic.jsonl")
+    _validate_trace(raw)
+    for kind in ("llm", "tool_call", "hook"):
+        assert len([s for s in raw["steps"] if s["kind"] == kind]) == 2
+    main, child = [s for s in raw["steps"] if s["kind"] == "tool_call"]
+    assert (main["status"], child["status"]) == ("ok", "error")
+    assert [
+        s["attributes"]["harness.hook.target_step_id"] for s in raw["steps"] if s["kind"] == "hook"
+    ] == [main["step_id"], child["step_id"]]
+    assert [s["parent_step_id"] for s in raw["steps"] if s["kind"] == "hook"] == [
+        s["step_id"] for s in raw["steps"] if s["kind"] == "llm"
+    ]
+
+
+def test_scrub_collisions_keep_local_references(tmp_path):
+    events = []
+    for k in ("a" * 40, "b" * 40, "step-1"):
+        events += _pair(k, "Bash", {"command": "pytest"})
+        events.append(_hook(k))
+    raw = _record(tmp_path, events)
+    _validate_trace(raw)
+    assert [s["caused_by"] for s in raw["steps"] if s["kind"] == "hook"] == [
+        s["step_id"] for s in raw["steps"] if s["kind"] == "tool_call"
+    ]

@@ -133,6 +133,11 @@ A poll's own success says nothing about the launched command. For shell calls
 and task polls, `tool.result_index` and `tool.result_block` locate the observed
 receipt, starting at zero. An open launch has no terminal receipt position.
 
+Request and receipt matching uses source IDs before display scrubbing.
+The exported trace uses distinct step IDs even when inputs repeat an ID
+or scrubbing makes IDs look alike. Links use unique targets within the
+originating file, session and agent. Unresolved edges are omitted or null.
+
 Repeated identifiers or a source message reference conflicting with the known
 origin cannot establish completion. Shell wrappers and variable expansions
 can hide compound commands and are treated conservatively. A flagged shell

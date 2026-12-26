@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from plumbline.recorders.background import Background
+from plumbline.recorders.links import link_steps
 from plumbline.recorders.shell import asynchronous, direct, failure_hint, is_shell
 from plumbline.scrub import scrub_obj
 
@@ -121,11 +122,13 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
     run = _build_run(events)
     steps: list[JsonObj] = []
     calls = _Calls(events, boundaries)
+    sources: list[int] = []
     last_ts = run["started_at"]
     last_mode: str | None = None
     mode_seq = 0
 
     for idx, ev in enumerate(events):
+        start = len(steps)
         if idx in boundaries:
             calls.new_file()
         ts = ev.get("timestamp") or last_ts
@@ -153,9 +156,14 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
             step, last_mode = _mode_step(ev, etype, last_mode, mode_seq, ts)
             steps.append(step)
 
+        sources.extend([idx] * (len(steps) - start))
+
     calls.background.settle()
     if infer_text_decisions:
-        steps.extend(_text_decision_steps(events))
+        steps.extend(_text_decision_steps(events, sources))
+    link_steps(
+        list(zip(steps, sources, strict=True)), events, calls.scope, calls.tools, scrub=scrub
+    )
 
     # Stable sort: equal timestamps keep insertion (≈ event) order.
     steps.sort(key=lambda s: s["started_at"])
@@ -249,6 +257,7 @@ class _Calls:
     """Pair calls within one source file, session and agent before display scrubbing."""
 
     def __init__(self, events: list[JsonObj], boundaries: set[int]) -> None:
+        self.tools: dict[tuple[int, str], JsonObj | None] = {}
         self.origins: dict[tuple[int, str], object] = {}
         self.pending: dict[tuple[int, str], JsonObj] = {}
         self.background = Background()
@@ -283,6 +292,7 @@ class _Calls:
     def register(self, step: JsonObj, ev: JsonObj, idx: int) -> None:
         ctx = self.scope[idx]
         key = (ctx, step["step_id"])
+        self.tools[key] = None if key in self.tools else step
         if key not in self.pairs:
             return
         self.pending[key] = step
@@ -333,7 +343,10 @@ class _Calls:
             shared.get("interrupted") or (shared_exit and not unique_failure)
         )
         owner = pairs[0][2] if len(pairs) == 1 else None
-        is_poll = owner and owner["attributes"].get("gen_ai.tool.name") == "TaskOutput"
+        is_poll = bool(pairs) and all(
+            call is not None and call["attributes"].get("gen_ai.tool.name") == "TaskOutput"
+            for _, _, call in pairs
+        )
         if (
             shared.get("backgroundTaskId")
             and not is_poll
@@ -571,7 +584,7 @@ def _classify_text_decision(text: str) -> tuple[str, str] | None:
     return None
 
 
-def _text_decision_steps(events: list[JsonObj]) -> list[JsonObj]:
+def _text_decision_steps(events: list[JsonObj], sources: list[int]) -> list[JsonObj]:
     """Phase 4d: decision steps inferred from assistant prose (opt-in, best-effort)."""
     steps: list[JsonObj] = []
     for idx, ev in enumerate(events):
@@ -585,6 +598,7 @@ def _text_decision_steps(events: list[JsonObj]) -> list[JsonObj]:
             continue
         kind, snippet = found
         uuid = ev.get("uuid")
+        sources.append(idx)
         steps.append(
             {
                 "step_id": f"textdec_{idx}",

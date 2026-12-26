@@ -18,7 +18,7 @@ def direct(command: object) -> bool:
     if not isinstance(command, str) or not command.strip() or "\n" in command:
         return False
     return bool(_FILTER.fullmatch(command.strip())) or not re.search(
-        r"[|;&!(){}$\x60]|\b(?:eval|coproc)\b|\b(?:[bdkz]?ash|[zkc]?sh|fish)\b.*\s-[a-zA-Z]*c",
+        r"[|;&!(){}$\x60]|^\s*(?:eval|coproc)\b|\b(?:[bdkz]?ash|[zkc]?sh|fish)\b.*\s-[a-zA-Z]*c",
         command,
     )
 
@@ -40,12 +40,19 @@ def mentions_failure(output: object) -> bool:
 # Skip quotes, escapes, comments and redirections before testing a bare &.
 # This recognizes top-level shell syntax, not the contents of nested scripts.
 _TOKENS = re.compile(
-    r"""\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\n]*|&&|&>>?|[<>|;]&|(?P<job>&|(?<!\S)coproc\b)"""
+    r"""\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\n]*|&&|&>>?|[<>|;]&|(?P<job>&)"""
 )
 
 
 def asynchronous(command: object) -> bool:
-    return isinstance(command, str) and any(m.lastgroup == "job" for m in _TOKENS.finditer(command))
+    if not isinstance(command, str):
+        return False
+    # Retain separator tokens, mask quoted arguments, escaped characters and
+    # comments. A word used as a search term is not a command.
+    masked = _TOKENS.sub(lambda m: m[0] if m[0] in {"&&", "|&", ";&", "&"} else "_", command)
+    return bool(re.search(r"(?:^|[;&|\n])\s*coproc\b", masked)) or any(
+        m.lastgroup == "job" for m in _TOKENS.finditer(command)
+    )
 
 
 def failure_hint(*records: Mapping[str, object]) -> bool:

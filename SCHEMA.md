@@ -106,6 +106,21 @@ The **overlay layer** (the harness-control layer nothing else models):
 `attributes` is intentionally an **open bag** — recorders may add keys — but the JSON Schema enforces the
 required keys above per kind, so the overlay can never be silently dropped.
 
+### Shell results in the Claude Code recorder
+
+For Bash and Shell, an apparent success with a pipeline or other potentially masking
+syntax has null status. The foreground shell can have an end time even if a test stage's
+exit is unknown. This deliberately includes quoted operators. The syntax screen cannot
+detect every wrapper. A direct command's success describes the tool call only.
+A single result mentioning a positive failure or error count near the end of its output
+can set `tool.output.failure_hint`. The judge sees a caution, without raw output or
+any attribution to an individual test.
+
+A background request or launch ID sets `tool.background`. On acknowledgement, status
+stays null and the end time stays absent. A later TaskOutput is a separate call, even
+when it reports completion. Task IDs alone cannot establish which launch finished.
+Explicit errors and interruptions still apply. Existing traces are unchanged.
+
 ## OTel overlay mapping (appendix)
 
 Plumbline is designed to round-trip with OTLP. The intent is that a Plumbline trace can be emitted as a

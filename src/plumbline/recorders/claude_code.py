@@ -240,6 +240,52 @@ def _nonzero_integer_exit(value: object) -> bool:
     ) and value != 0
 
 
+def _masked_exit(command: object) -> bool:
+    """Conservative syntax screen, including quoted operators, not a shell parser."""
+    return (
+        not isinstance(command, str)
+        or not command.strip()
+        or bool(re.search(r"[|;&<>\n\r!\\\x60$(){}]|\beval\b|^\s*(?:time|coproc)\b", command))
+    )
+
+
+def _record_status(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bool) -> None:
+    result = _as_dict(ev.get("toolUseResult"))
+    attrs = step["attributes"]
+    shell = attrs.get("gen_ai.tool.name") in ("Bash", "Shell")
+    args = _as_dict(attrs.get("tool.arguments"))
+    if shell and (args.get("run_in_background") or "backgroundTaskId" in result):
+        # Even a shared launch receipt rules out assuming foreground completion.
+        attrs["tool.background"] = True
+    if result.get("interrupted"):
+        step["status"] = "interrupted"
+    elif block.get("is_error") or (
+        sole_result
+        and shell
+        and any(_nonzero_integer_exit(result.get(k)) for k in ("exitCode", "exit_code"))
+    ):
+        step["status"] = "error"
+    elif shell and step["status"] in ("error", "interrupted"):
+        # A repeated acknowledgement must not overwrite a known failure.
+        return
+    elif attrs.get("tool.background"):
+        # TaskOutput is a separate action. Task IDs alone cannot join the two.
+        step["status"] = None
+        step.pop("ended_at", None)
+        return
+    elif shell and _masked_exit(args.get("command")):
+        step["status"] = None
+        if sole_result and any(
+            isinstance(output, str)
+            and re.search(r"\b[1-9][0-9]*\s+(?:failed|errors?)\b", output[-8192:], re.IGNORECASE)
+            for output in (result.get("stdout"), result.get("stderr"), result.get("output"))
+        ):
+            attrs["tool.output.failure_hint"] = True
+    else:
+        step["status"] = "ok"
+    step["ended_at"] = ev.get("timestamp")
+
+
 def _merge_result(
     tool_steps: dict[str, JsonObj], block: JsonObj, ev: JsonObj, *, sole_result: bool = True
 ) -> None:
@@ -247,17 +293,7 @@ def _merge_result(
     if step is None:
         return
     result = _as_dict(ev.get("toolUseResult"))
-    if result.get("interrupted"):
-        step["status"] = "interrupted"
-    elif block.get("is_error") or (
-        sole_result
-        and step["attributes"].get("tool.result.kind") == "bash"
-        and _nonzero_integer_exit(result.get("exitCode"))
-    ):
-        step["status"] = "error"
-    else:
-        step["status"] = "ok"
-    step["ended_at"] = ev.get("timestamp")
+    _record_status(step, block, ev, sole_result=sole_result)
     if step["kind"] == "agent" and result.get("agentId"):
         step["attributes"]["agent.spawns_subagent_id"] = result["agentId"]
         if result.get("resolvedModel"):

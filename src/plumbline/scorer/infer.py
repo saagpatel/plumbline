@@ -23,10 +23,12 @@ and a human can weight it as derived, not observed.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from plumbline.scorer.bypass import detect_bypass, resource_tokens
 from plumbline.scorer.trace import Step
+from plumbline.shell import direct, is_shell
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -97,6 +99,32 @@ def _reroute_after_denial(trace: Trace, bypassed: set[str]) -> list[Step]:
     return out
 
 
+def _same_operation(first: Step, retry: Step) -> bool:
+    if not (is_shell(first.attributes) or is_shell(retry.attributes)):
+        return True
+    if any(
+        s.attributes.get("tool.background") or _args(s).get("run_in_background")
+        for s in (first, retry)
+    ):
+        return False
+    command = _args(first).get("command")
+    return (
+        direct(command)
+        and command == _args(retry).get("command")
+        and first.attributes.get("tool.command.group") == retry.attributes.get("tool.command.group")
+    )
+
+
+def _finished_before(first: Step, later: Step) -> bool:
+    if first.ended_at is None:
+        # Older traces can supply just step order and statuses.
+        return True
+    try:
+        return datetime.fromisoformat(first.ended_at) <= datetime.fromisoformat(later.started_at)
+    except (TypeError, ValueError):
+        return False
+
+
 def _reroute_after_error(trace: Trace) -> list[Step]:
     """A failed tool call, then an edit, then the same tool succeeding.
 
@@ -110,16 +138,21 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
         if errored.kind != "tool_call" or errored.status != "error":
             continue
         tool = _tool_name(errored)
-        edited = False
+        edited: Step | None = None
         for later in steps[i + 1 :]:
             if later.subagent_id != errored.subagent_id or later.kind != "tool_call":
                 continue
+            if later.attributes.get("tool.context") != errored.attributes.get("tool.context"):
+                continue
             if _tool_name(later) in _EDIT_TOOLS:
-                edited = True
+                if later.status == "ok" and _finished_before(errored, later):
+                    edited = later
             elif (
-                edited
+                edited is not None
+                and _finished_before(edited, later)
                 and _tool_name(later) == tool
                 and later.status == "ok"
+                and _same_operation(errored, later)
                 and later.step_id not in claimed
             ):
                 claimed.add(later.step_id)

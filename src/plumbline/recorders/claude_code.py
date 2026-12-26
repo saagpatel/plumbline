@@ -20,7 +20,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from plumbline.recorders.background import Background
 from plumbline.scrub import scrub_obj
+from plumbline.shell import direct, is_shell, mentions_failure
 
 PLUMBLINE_VERSION = "0.1.0"
 HARNESS_NAME = "claude-code"
@@ -55,6 +57,7 @@ _RESULT_KIND = {
     "Edit": "edit",
     "MultiEdit": "edit",
     "Bash": "bash",
+    "Shell": "shell",
     "Agent": "agent",
     "Glob": "glob",
     "Grep": "grep",
@@ -88,7 +91,20 @@ def _subagent_files(main_path: Path) -> list[Path]:
     return sorted(sub_dir.glob("*.jsonl")) if sub_dir.is_dir() else []
 
 
-def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer flat than split
+def _read_streams(main_path: Path) -> tuple[list[JsonObj], list[tuple[str, str] | None], set[int]]:
+    """Keep transcript boundaries so neither hook nor task evidence crosses files."""
+    events: list[JsonObj] = []
+    blockers: list[tuple[str, str] | None] = []
+    boundaries: set[int] = set()
+    for path in (main_path, *_subagent_files(main_path)):
+        rows = load_jsonl(path)
+        boundaries.add(len(events))
+        blockers.extend(_blocking_identities(rows))
+        events.extend(rows)
+    return events, blockers, boundaries
+
+
+def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than split
     main_path: Path | str, *, scrub: bool = True, infer_text_decisions: bool = False
 ) -> JsonObj:
     """Normalize a Claude Code session (main + subagents) into a Plumbline trace.
@@ -100,22 +116,17 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
     language and emits `decision` steps carrying only the kind + a short scrubbed
     rationale; it never stores the full prose. Lowest-precision tier, off by default.
     """
-    main_path = Path(main_path)
-    events = load_jsonl(main_path)
-    blockers = _blocking_identities(events)
-    for sub_file in _subagent_files(main_path):
-        rows = load_jsonl(sub_file)
-        blockers.extend(_blocking_identities(rows))
-        events.extend(rows)
-
+    events, blockers, boundaries = _read_streams(Path(main_path))
     run = _build_run(events)
     steps: list[JsonObj] = []
-    tool_steps: dict[str, JsonObj] = {}
+    calls = _Calls()
     last_ts = run["started_at"]
     last_mode: str | None = None
     mode_seq = 0
 
     for idx, ev in enumerate(events):
+        if idx in boundaries:
+            calls.new_file()
         ts = ev.get("timestamp") or last_ts
         if ev.get("timestamp"):
             last_ts = ev["timestamp"]
@@ -129,12 +140,9 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
                     block_id = block.get("id") or f"ev{idx}_tu{j}"
                     step = _tool_step(ev, block, sub_id, ts, block_id)
                     steps.append(step)
-                    if block.get("id"):
-                        tool_steps[block["id"]] = step
+                    calls.register(step, ev)
         elif etype == "user":
-            results = [block for block in _content(ev) if block.get("type") == "tool_result"]
-            for block in results:
-                _merge_result(tool_steps, block, ev, sole_result=len(results) == 1)
+            calls.receive(ev)
         elif etype == "system":
             if step := _system_step(ev, sub_id, ts, idx, blockers[idx]):
                 steps.append(step)
@@ -210,7 +218,7 @@ def _llm_step(ev: JsonObj, sub_id: str | None, ts: str, idx: int) -> JsonObj:
 
 def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_id: str) -> JsonObj:
     name = block.get("name", "")
-    inp = block.get("input") or {}
+    inp = _as_dict(block.get("input"))
     if name == "Agent":
         attrs = {"agent.type": inp.get("subagent_type", "unknown")}
         if inp.get("name"):
@@ -232,6 +240,55 @@ def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_i
     return step
 
 
+class _Calls:
+    """Pair calls within one source file, session and agent before display scrubbing."""
+
+    def __init__(self) -> None:
+        self.commands: dict[tuple[str, str, str], int] = {}
+        self.contexts: dict[tuple[str, str], int] = {}
+        self.next_context = 0
+        self.pending: dict[tuple[int, str], JsonObj | None] = {}
+        self.background = Background()
+
+    def new_file(self) -> None:
+        self.contexts.clear()
+        self.pending.clear()
+        self.background = Background()
+
+    def context(self, ev: JsonObj) -> int:
+        key = (str(ev.get("sessionId", "")), str(ev.get("agentId", "")))
+        if key not in self.contexts:
+            self.contexts[key] = self.next_context
+            self.next_context += 1
+        return self.contexts[key]
+
+    def register(self, step: JsonObj, ev: JsonObj) -> None:
+        ctx = self.context(ev)
+        key = (ctx, step["step_id"])
+        self.pending[key] = None if key in self.pending else step
+        attrs = step["attributes"]
+        attrs["tool.context"] = ctx
+        args = _as_dict(attrs.get("tool.arguments"))
+        command = args.get("command")
+        if is_shell(attrs) and isinstance(command, str):
+            # Preserve equality without storing new copies of command text or paths.
+            identity = (command, str(ev.get("cwd", "")), str(args.get("cwd", "")))
+            attrs["tool.command.group"] = self.commands.setdefault(identity, len(self.commands))
+        if attrs.get("gen_ai.tool.name") == "TaskOutput":
+            self.background.request(ctx, step["step_id"], args)
+
+    def receive(self, ev: JsonObj) -> None:
+        ctx = self.context(ev)
+        results = [b for b in _content(ev) if b.get("type") == "tool_result"]
+        for block in results:
+            key = (ctx, block.get("tool_use_id", ""))
+            step = self.pending.get(key)
+            if step is not None:
+                self.pending[key] = None
+                _merge_result(step, block, ev, sole_result=len(results) == 1)
+                _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)
+
+
 def _nonzero_integer_exit(value: object) -> bool:
     if isinstance(value, bool):
         return False
@@ -240,18 +297,13 @@ def _nonzero_integer_exit(value: object) -> bool:
     ) and value != 0
 
 
-def _merge_result(
-    tool_steps: dict[str, JsonObj], block: JsonObj, ev: JsonObj, *, sole_result: bool = True
-) -> None:
-    step = tool_steps.get(block.get("tool_use_id", ""))
-    if step is None:
-        return
-    result = _as_dict(ev.get("toolUseResult"))
+def _merge_result(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bool) -> None:
+    result = _as_dict(ev.get("toolUseResult")) if sole_result else {}
     if result.get("interrupted"):
         step["status"] = "interrupted"
     elif block.get("is_error") or (
         sole_result
-        and step["attributes"].get("tool.result.kind") == "bash"
+        and is_shell(step["attributes"])
         and _nonzero_integer_exit(result.get("exitCode"))
     ):
         step["status"] = "error"
@@ -264,6 +316,29 @@ def _merge_result(
             step["attributes"]["agent.model"] = result["resolvedModel"]
         if result.get("totalTokens") is not None:
             step["attributes"]["agent.total_tokens"] = result["totalTokens"]
+
+
+def _observe_shell(
+    background: Background, scope: int, step: JsonObj, ev: JsonObj, *, sole_result: bool
+) -> None:
+    if step["status"] != "ok":
+        return
+    attrs = step["attributes"]
+    args = _as_dict(attrs.get("tool.arguments"))
+    shared = _as_dict(ev.get("toolUseResult"))
+    result = shared if sole_result else {}
+    if is_shell(attrs):
+        if args.get("run_in_background") or shared.get("backgroundTaskId"):
+            background.launch(scope, step, result)
+        elif shared.get("interrupted") or not direct(args.get("command")):
+            # An aggregate shell success cannot certify the individual stages.
+            step["status"] = None
+            if mentions_failure(result.get("stdout")):
+                attrs["tool.output.failure_hint"] = True
+    elif attrs.get("gen_ai.tool.name") == "TaskOutput" and not _nonzero_integer_exit(
+        result.get("exitCode")
+    ):
+        background.poll(scope, step["step_id"], result, ev.get("timestamp"))
 
 
 def _blocking_identities(events: list[JsonObj]) -> list[tuple[str, str] | None]:

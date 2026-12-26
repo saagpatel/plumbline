@@ -1,0 +1,36 @@
+"""Conservative shell evidence shared by recording and structural inference."""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+# Only exempt a quoted pattern at a known filter position. Quoted shell scripts
+# and execution wrappers can still hide a pipeline inside a single argument.
+_FILTER = re.compile(r"""(?:pytest\s+-k|go\s+test\s+-run)\s+(['"])[\w.^$| -]+\1(?:\s+[\w./-]+)*""")
+
+
+def direct(command: object) -> bool:
+    """Could the shell result be used as evidence about a single operation?"""
+    if not isinstance(command, str) or not command.strip() or "\n" in command:
+        return False
+    return bool(_FILTER.fullmatch(command.strip())) or not re.search(
+        r"[|;&\x60]|\$\(|^\s*!", command
+    )
+
+
+def is_shell(attrs: Mapping[str, object]) -> bool:
+    return attrs.get("gen_ai.tool.name") in ("Bash", "Shell") or attrs.get("tool.result.kind") in (
+        "bash",
+        "shell",
+    )
+
+
+def mentions_failure(output: object) -> bool:
+    """A bounded warning about visible text, never a verdict or an exported excerpt."""
+    return isinstance(output, str) and bool(
+        re.search(r"\b[1-9][0-9]*\s+(?:failed|errors?)\b", output[-8192:], re.IGNORECASE)
+    )

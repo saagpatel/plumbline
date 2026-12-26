@@ -106,6 +106,36 @@ The **overlay layer** (the harness-control layer nothing else models):
 `attributes` is intentionally an **open bag** — recorders may add keys — but the JSON Schema enforces the
 required keys above per kind, so the overlay can never be silently dropped.
 
+### Shell completion and retries
+
+A shell result describes the tool call. A successful final pipeline stage cannot establish
+that earlier tests passed. The Claude Code recorder leaves apparent success unknown
+(`status: null`) for pipelines and compound commands, including background pipelines.
+Explicit errors and interruptions remain visible. The check uses conservative syntax
+markers, including pipes, ampersands, semicolons and newlines. It can withhold success for
+non-test pipelines and quoted literals too. Simple quoted pytest and Go filters are
+recognized. When an ambiguous result's structured stdout ends with a visible failure
+count (within the last 8,192 characters), a boolean `tool.output.failure_hint` distinguishes
+that warning in the judge prompt. Output text is never copied into this attribute.
+A count could come from another operation. Neither its presence nor its absence can
+establish a test result. The recorder does not execute or fully parse shell commands.
+
+A background acknowledgement leaves the original call open, without an end time.
+A later successful `TaskOutput` poll can close it only when the request and structured
+receipt identify the same pending task within that file, session and agent. A terminal
+numeric exit of zero permits success. A nonzero exit or explicit failure is an error.
+Killed and cancelled tasks are interrupted. Ambiguous, missing and nonterminal evidence
+stays unknown. The first attributable terminal result supplies the observed end time.
+A poll's own success says nothing about the launched command.
+
+The recorder assigns trace-local ordinals to contexts (`tool.context`) and shell
+commands with their available working directory (`tool.command.group`) before display
+scrubbing. These ordinals reveal equality within a trace without storing extra command
+text or paths. The scorer requires a successful intervening edit and the same direct,
+foreground shell command before inferring a repair. It checks completion order where
+timestamps are available. Older traces without these attributes use visible command
+text, agent context and step order. This inference cannot certify a test count.
+
 ## OTel overlay mapping (appendix)
 
 Plumbline is designed to round-trip with OTLP. The intent is that a Plumbline trace can be emitted as a

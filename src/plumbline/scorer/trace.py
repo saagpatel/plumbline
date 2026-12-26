@@ -69,6 +69,7 @@ class Step:
     status: str | None = None
     attributes: Mapping[str, Any] = field(default_factory=dict)
     attribution: Mapping[str, Any] | None = None
+    ended_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ class PathNode:
     args: Mapping[str, Any]
     status: str | None
     subagent_id: str | None
+    failure_hint: bool = False
 
 
 def _plan(raw: Mapping[str, Any] | None) -> Plan | None:
@@ -120,6 +122,7 @@ def _step(raw: Mapping[str, Any]) -> Step:
         status=raw.get("status"),
         attributes=raw.get("attributes") or {},
         attribution=raw.get("attribution"),
+        ended_at=raw.get("ended_at"),
     )
 
 
@@ -135,6 +138,7 @@ def _path_node(step: Step) -> PathNode:
         kind=step.kind,
         name=name,
         args=args,
+        failure_hint=step.attributes.get("tool.output.failure_hint") is True,
         status=step.status,
         subagent_id=step.subagent_id,
     )

@@ -1,0 +1,84 @@
+"""Match structured background receipts within one Claude Code transcript."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from plumbline.shell import direct
+
+Obj = dict[str, Any]
+
+
+def _matching_id(value: Obj, *keys: str) -> str | None:
+    ids = [value[k] for k in keys if k in value]
+    if ids and isinstance(ids[0], str) and ids[0].strip() and all(v == ids[0] for v in ids):
+        return ids[0]
+    return None
+
+
+def _terminal(task: Obj) -> str | None:
+    state = task.get("status")
+    if task.get("interrupted") or state in (
+        "killed",
+        "cancelled",
+        "canceled",
+        "interrupted",
+        "stopped",
+    ):
+        return "interrupted"
+    if state in ("failed", "error"):
+        return "error"
+    if state not in (None, "completed", "success", "succeeded"):
+        return None
+    codes = [task[k] for k in ("exitCode", "exit_code") if k in task]
+    if not codes or any(
+        isinstance(code, bool)
+        or not (isinstance(code, int) or (isinstance(code, float) and code.is_integer()))
+        or code != codes[0]
+        for code in codes
+    ):
+        return None
+    return "error" if codes[0] else "ok"
+
+
+class Background:
+    """Key by session, agent and task. Reused IDs cannot close another launch."""
+
+    def __init__(self) -> None:
+        self.launches: dict[tuple[int, str], Obj | None] = {}
+        self.polls: dict[tuple[int, str], str] = {}
+
+    def request(self, scope: int, call_id: str, args: Obj) -> None:
+        task_id = _matching_id(args, "task_id", "taskId")
+        if task_id and self.launches.get((scope, task_id)) is not None:
+            self.polls[(scope, call_id)] = task_id
+
+    def launch(self, scope: int, step: Obj, result: Obj) -> None:
+        step["attributes"]["tool.background"] = True
+        step["status"] = None
+        step.pop("ended_at", None)
+        task_id = _matching_id(result, "backgroundTaskId")
+        if task_id:
+            key = (scope, task_id)
+            self.launches[key] = None if key in self.launches else step
+
+    def poll(self, scope: int, call_id: str, result: Obj, timestamp: str | None) -> None:
+        task = result.get("task")
+        task_id = self.polls.pop((scope, call_id), None)
+        if (
+            not task_id
+            or not isinstance(task, dict)
+            or result.get("retrieval_status", "success") != "success"
+        ):
+            return
+        if _matching_id(task, "id", "task_id", "taskId") != task_id:
+            return
+        key = (scope, task_id)
+        launch = self.launches.get(key)
+        outcome = _terminal(task)
+        if launch is None or outcome is None:
+            return
+        self.launches[key] = None
+        command = launch["attributes"]["tool.arguments"].get("command")
+        launch["status"] = None if outcome == "ok" and not direct(command) else outcome
+        launch["ended_at"] = timestamp

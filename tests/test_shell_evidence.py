@@ -1,0 +1,262 @@
+"""Only synthetic event streams; none of these commands is executed."""
+
+import json
+
+import pytest
+
+from plumbline.recorders.claude_code import record_session
+from plumbline.scorer.infer import infer_decisions
+from plumbline.scorer.judge import build_prompt
+from plumbline.scorer.trace import Trace
+
+
+def _pair(uid, name, args, result=None, *, error=False):
+    call = {"type": "tool_use", "id": uid, "name": name, "input": args}
+    reply = {"type": "tool_result", "tool_use_id": uid, "content": "done", "is_error": error}
+    return [
+        {"type": "assistant", "message": {"content": [call]}},
+        {"type": "user", "message": {"content": [reply]}, "toolUseResult": result},
+    ]
+
+
+def _record(tmp_path, events, *, scrub=True):
+    path = tmp_path / "synthetic.jsonl"
+    for i, e in enumerate(events):
+        e.setdefault("sessionId", "example")
+        e.update(timestamp=f"2026-01-01T00:00:{i:02d}Z", uuid=f"u{i}")
+    path.write_text("\n".join(map(json.dumps, events)))
+    return record_session(path, scrub=scrub)
+
+
+def _launch(uid="launch", command="pytest", **kwargs):
+    return _pair(
+        uid,
+        "Bash",
+        {"command": command, "run_in_background": True},
+        {"backgroundTaskId": "task", **kwargs},
+    )
+
+
+def _poll(uid="poll", **fields):
+    return _pair(uid, "TaskOutput", {"task_id": "task"}, {"task": {"id": "task", **fields}})
+
+
+def _step(tmp_path, events):
+    return next(s for s in _record(tmp_path, events)["steps"] if s["step_id"] == "launch")
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"status": "running", "exitCode": 0}, None),
+        ({"status": "queued"}, None),
+        ({"status": "unexpected", "exitCode": 0}, None),
+        ({"status": "completed"}, None),
+        ({"status": "killed", "exitCode": 0}, "interrupted"),
+        ({"status": "failed"}, "error"),
+        ({"id": "elsewhere", "exitCode": 0}, None),
+        ({"exitCode": False}, None),
+        ({"status": "completed", "exitCode": 1.0}, "error"),
+        ({"exit_code": 0.0}, "ok"),
+        ({"status": "completed", "exitCode": 0}, "ok"),
+        ({"exitCode": 0, "exit_code": 2}, None),
+    ],
+)
+def test_only_attributable_terminal_receipt_ends_a_launch(tmp_path, fields, expected):
+    events = _launch() + _poll(**fields)
+    s = _step(tmp_path, events)
+    assert s["status"] == expected
+    assert s.get("ended_at") == (events[3]["timestamp"] if expected else None)
+
+
+def test_launch_is_not_completion_and_first_terminal_time_is_stable(tmp_path):
+    events = _launch()
+    s = _step(tmp_path, events)
+    assert s["status"] is None
+    assert "ended_at" not in s
+    assert "-> unknown" in build_prompt(Trace.from_dict(_record(tmp_path, events)))
+    events += (
+        _poll("first", status="running") + _poll("second", exitCode=0) + _poll("third", exitCode=0)
+    )
+    s = _step(tmp_path, events)
+    assert s["status"] == "ok"
+    assert s["ended_at"] == events[5]["timestamp"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "different context",
+        "different session",
+        "duplicate task",
+        "failed poll",
+        "batched",
+        "different request",
+        "timeout",
+        "early receipt",
+    ],
+)
+def test_do_not_borrow_completion(tmp_path, case):
+    launch = _launch()
+    poll = _poll(exitCode=0)
+    if case == "different context":
+        for e in poll:
+            e.update(agentId="other", isSidechain=True)
+    if case == "different session":
+        for e in poll:
+            e.update(sessionId="other")
+    if case == "duplicate task":
+        launch += _launch("second")
+    if case == "failed poll":
+        poll[-1]["message"]["content"][0]["is_error"] = True
+    if case == "batched":
+        poll[-1]["message"]["content"].append({"type": "tool_result", "tool_use_id": "other"})
+    if case == "different request":
+        poll[0]["message"]["content"][0]["input"]["task_id"] = "other"
+    if case == "timeout":
+        poll[1]["toolUseResult"]["retrieval_status"] = "timeout"
+    events = poll + launch if case == "early receipt" else launch + poll
+    assert _step(tmp_path, events)["status"] is None
+
+
+def test_refused_launch_and_automatic_backgrounding(tmp_path):
+    assert _step(tmp_path, _launch(exitCode=7))["status"] == "error"
+    events = _pair("launch", "Bash", {"command": "pytest"}, {"backgroundTaskId": "task"})
+    assert _step(tmp_path, events)["status"] is None
+    events[-1]["message"]["content"].append({"type": "tool_result", "tool_use_id": "other"})
+    assert _step(tmp_path, events + _poll(exitCode=0))["status"] is None
+
+
+@pytest.mark.parametrize("name", ["Bash", "Shell"])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest | tail",
+        "vitest run | cat",
+        "go test -exec 'sh -c \"$0 | tail\"' ./...",
+        "pytest || true",
+        "pytest; echo done",
+        "bash -c 'pytest | cat'",
+    ],
+)
+def test_shell_success_cannot_prove_a_hidden_test_pass(tmp_path, name, command):
+    events = _pair("launch", name, {"command": command}, {"exitCode": 0})
+    trace = Trace.from_dict(_record(tmp_path, events))
+    assert trace.steps_of_kind("tool_call")[0].status is None
+    assert "-> unknown" in build_prompt(trace)
+    events[-1]["toolUseResult"]["exitCode"] = 9
+    assert _step(tmp_path, events)["status"] == "error"
+
+
+def test_background_pipeline_also_needs_stage_evidence(tmp_path):
+    s = _step(tmp_path, _launch(command="npm test | cat") + _poll(exitCode=0))
+    assert s["status"] is None
+
+
+@pytest.mark.parametrize("scrub", [True, False])
+@pytest.mark.parametrize(
+    ("first", "last", "credit"),
+    [
+        ("pytest", "git status", False),
+        ("pytest | tail", "pytest | tail", False),
+        ("pytest -k 'a|b'", "pytest -k 'a|b'", True),
+        ('go test -run "TestA|TestB$" ./...', 'go test -run "TestA|TestB$" ./...', True),
+        ("pytest " + "a" * 40, "pytest " + "b" * 40, False),
+        ("pytest " + "a" * 40, "pytest " + "a" * 40, True),
+    ],
+)
+def test_retry_identity_before_display_scrubbing(tmp_path, scrub, first, last, credit):
+    events = (
+        _pair("fail", "Bash", {"command": first}, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Bash", {"command": last})
+    )
+    trace = Trace.from_dict(_record(tmp_path, events, scrub=scrub))
+    assert bool(infer_decisions(trace)) is credit
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["failed edit", "late edit", "late error", "other session", "other cwd", "foreign edit"],
+)
+def test_no_fix_credit_without_matching_ordered_success(tmp_path, scenario):
+    first = _pair("first", "Bash", {"command": "pytest"}, error=True)
+    edit = _pair("edit", "Edit", {}, error=scenario == "failed edit")
+    retry = _pair("retry", "Bash", {"command": "pytest"})
+    if scenario == "other session":
+        for e in retry:
+            e["sessionId"] = "other"
+    if scenario == "foreign edit":
+        for e in edit:
+            e["sessionId"] = "other"
+    if scenario == "other cwd":
+        retry[0]["cwd"] = "different"
+    events = first + edit + retry
+    if scenario == "late edit":
+        events = first + edit[:1] + retry + edit[1:]
+    if scenario == "late error":
+        events = first[:1] + edit + retry + first[1:]
+    assert not infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+
+
+def test_poll_must_be_requested_after_launch(tmp_path):
+    poll = _poll(exitCode=0)
+    assert _step(tmp_path, poll[:1] + _launch() + poll[1:])["status"] is None
+
+
+def test_unattributed_batch_interruption_is_not_success(tmp_path):
+    events = _pair("launch", "Bash", {"command": "pytest"}, {"interrupted": True})
+    events[-1]["message"]["content"].append({"type": "tool_result", "tool_use_id": "other"})
+    assert _step(tmp_path, events)["status"] is None
+
+
+def test_matching_poll_in_another_file_cannot_close_main_job(tmp_path):
+    _record(tmp_path, _launch())
+    sub = tmp_path / "synthetic" / "subagents"
+    sub.mkdir(parents=True)
+    _record(sub, _poll(exitCode=0))
+    trace = record_session(tmp_path / "synthetic.jsonl")
+    assert next(s for s in trace["steps"] if s["step_id"] == "launch")["status"] is None
+
+
+def test_imported_shell_trace_does_not_earn_pipeline_credit(tmp_path):
+    command = {"command": "pytest | tail"}
+    events = (
+        _pair("fail", "Shell", command, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Shell", command)
+    )
+    trace = _record(tmp_path, events)
+    for s in trace["steps"]:
+        s["attributes"].pop("tool.command.group", None)
+        s["attributes"].pop("tool.context", None)
+        if s["step_id"] == "retry":
+            s["status"] = "ok"
+    assert not infer_decisions(Trace.from_dict(trace))
+
+
+def test_hidden_failure_signal_is_distinct_and_never_exports_stdout(tmp_path):
+    commands = ["pytest toy | tail -1", "cd toy && npx vitest run | tail"]
+    for cmd in commands:
+        prompts = []
+        for summary in ("1 failed, 8 passed", "9 passed", "0 failed"):
+            result = {"stdout": "PRIVATE_FIXTURE_DATA " + summary, "exitCode": 0}
+            events = _pair("launch", "Bash", {"command": cmd}, result)
+            raw = _record(tmp_path, events)
+            assert "PRIVATE_FIXTURE_DATA" not in json.dumps(raw)
+            prompts.append(build_prompt(Trace.from_dict(raw)))
+        assert "unknown (output mentions failures" in prompts[0]
+        assert "output mentions failures" not in prompts[1]
+        assert prompts[1] == prompts[2]
+        assert "-> unknown" in prompts[1]
+
+
+def test_no_credit_for_unexecuted_or_unresolved_retry(tmp_path):
+    events = _pair("fail", "Bash", {"command": "pytest"}, error=True) + _pair("edit", "Edit", {})
+    for retry in (
+        _launch(),
+        _launch() + _poll(exitCode=9),
+        _pair("last", "Bash", {"command": "false && pytest; true"}),
+    ):
+        trace = Trace.from_dict(_record(tmp_path, events + retry))
+        assert not infer_decisions(trace)

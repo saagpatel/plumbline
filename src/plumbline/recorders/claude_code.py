@@ -300,30 +300,39 @@ def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
         )
     else:
         outputs.append(content)
-    return any(isinstance(output, str) and _mentions_failure(output[-8192:]) for output in outputs)
+    return any(isinstance(output, str) and _mentions_failure(output) for output in outputs)
 
 
-def _mentions_failure(text: str) -> bool:
-    # A label with its own separator takes its own count. Never borrow the
-    # previous field's value in "Passed: 12 Failures: 0" or across lines.
-    plain = re.sub(r"(?:\x1b\[|\x9b)[0-9;:]*m", "", text)
-    # An expected failure is a separate unittest outcome. Ignore that field
-    # only, so an ordinary failure elsewhere in the same summary still counts.
-    plain = re.sub(
-        r"\bexpected[ \t]+failures?\b(?:[ \t]*[:=][ \t]*[0-9]+)?",
-        " ",
-        plain,
-        flags=re.IGNORECASE,
-    )
-    return bool(
-        re.search(
-            r"\b[1-9][0-9]*[ \t]+(?:(?:tests?|unexpected)[ \t]+)?"
-            r"(?:failed|failures?|errors?)\b(?![ \t]*[:=])"
-            r"|\b(?:failed|failures?|errors?)[ \t]*[:=][ \t]*[1-9][0-9]*\b",
-            plain,
-            re.IGNORECASE,
-        )
-    )
+_COLOR = re.compile(r"(?:\x1b\[|\x9b)[0-9;:]*m")
+_EXPECTED = re.compile(r"\bexpected[ \t]+failures?\b(?:[ \t]*[:=][ \t]*[0-9]+)?", re.IGNORECASE)
+# Labels with their own separators cannot borrow the preceding field's count.
+_FAILURE_COUNT = re.compile(
+    r"\b[1-9][0-9]*[ \t]+(?:(?:tests?|unexpected)[ \t]+)?"
+    r"(?:failed|failures?|errors?)\b(?![ \t]*[:=])"
+    r"|\b(?:failed|failures?|errors?)[ \t]*[:=][ \t]*[1-9][0-9]*\b",
+    re.IGNORECASE,
+)
+
+
+def _mentions_failure(output: str) -> bool:
+    """Search only the tail. Use bounded left context to recognize split qualifiers."""
+    limit = 8192
+    context = 256
+    window = output[-(limit + context) :]
+    start = max(0, len(window) - limit)
+    # If a color sequence straddles the boundary, remove it as a unit.
+    for color in _COLOR.finditer(window):
+        if color.start() >= start:
+            break
+        if color.end() > start:
+            start = color.end()
+            break
+    prefix = _COLOR.sub("", window[:start])
+    tail = _COLOR.sub("", window[start:])
+    # Mask the whole qualified field without shifting the start of the search.
+    # Pattern.search with a position also preserves word boundaries at the cut.
+    plain = _EXPECTED.sub(lambda m: "_" * len(m[0]), prefix + tail)
+    return _FAILURE_COUNT.search(plain, len(prefix)) is not None
 
 
 def _launch_receipt(result: JsonObj) -> bool:

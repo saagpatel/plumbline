@@ -499,3 +499,65 @@ def test_runner_summaries_and_expected_failures(tmp_path, summary, hint):
     assert ("output mentions failures" in prompt) is hint
     assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
     assert raw["steps"][1]["status"] is None
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail", "hint"),
+    [
+        ("OK (expected ", "failures=1)\n", False),
+        ("OK (expected ", "failures=1)\n3 failed\n", True),
+        ("OK (exp", "ected failures=1)", False),
+        ("OK (expected ", "failures=1)", False),
+        ("OK (expected ", "failures=1)\r\n0 failures\n", False),
+        ("OK (expected ", "failures=1, errors=2)", True),
+        ("prior output\n", "failures=1\n", True),
+        ("prior output\r", "1 failed\r", True),
+        ("", "failures=1\n", True),
+    ],
+)
+def test_cut_failure_fields(tmp_path, prefix, tail, hint):
+    output = prefix + tail.ljust(8192, ".")
+    raw = _record(tmp_path, "pytest | tail", {"stdout": output, "exitCode": 0})
+    step = raw["steps"][1]
+    assert step["status"] is None
+    assert bool(step["attributes"].get("tool.output.failure_hint")) is hint
+    assert ("output mentions failures" in build_prompt(Trace.from_dict(raw))) is hint
+    assert output not in json.dumps(raw)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail", "hint"),
+    [
+        ("old,", "errors=2", True),
+        ("old ", "2 failed", True),
+        ("old ", "Failures=1", True),
+        ("old,", "failures=2\n", True),
+        ("OK (expected\x1b[1;", "31m failures=1)", False),
+        ("OK (expected\x1b[1", ";31m failures=1)", False),
+        ("OK (expected\x1b[1;31m ", "failures=1)", False),
+        ("old \x1b[1;", "31m2 failed\x1b[0m", True),
+        ("2 ", "failed", False),
+        ("errors=", "2", False),
+        ("1", "2 failed", False),
+        ("12 failed, ", "0 failures", False),
+    ],
+)
+def test_summary_boundary_context(tmp_path, prefix, tail, hint):
+    output = prefix + tail.ljust(8192, ".")
+    raw = _record(tmp_path, "pytest | tail", {"stdout": output, "exitCode": 0})
+    assert ("output mentions failures" in build_prompt(Trace.from_dict(raw))) is hint
+    assert output not in json.dumps(raw)
+
+
+@pytest.mark.parametrize(
+    ("tail", "hint"),
+    [
+        (" expected\x1b[1;31m failures=1\x1b[0m", False),
+        (" \x1b[31m2 failed\x1b[0m", True),
+        (" \x1b[31m0 failed\x1b[0m", False),
+        (" 2 errors\n", True),
+    ],
+)
+def test_long_line_preserves_its_complete_fields(tmp_path, tail, hint):
+    raw = _record(tmp_path, "pytest | tail", {"stdout": "x" * 8192 + tail, "exitCode": 0})
+    assert ("output mentions failures" in build_prompt(Trace.from_dict(raw))) is hint

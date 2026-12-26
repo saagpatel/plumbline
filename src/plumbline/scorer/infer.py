@@ -148,49 +148,49 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
     Each resolving success is claimed once, so a run of failures before a single fix
     is one reroute episode, not one decision per failure.
     """
-    steps = trace.steps
+    # A call can complete before one issued earlier. Walk observations in receipt
+    # order, while still requiring each edit and retry to *start* after its cause.
+    # Older traces without receipt indices retain their original relative order.
+    steps = [
+        s for s in trace.steps if s.kind == "tool_call" and s.verification_status in ("ok", "error")
+    ]
+
+    def observed(step: Step) -> int:
+        index = step.attributes.get("tool.result_index")
+        return index if type(index) is int else -1
+
+    steps.sort(key=observed)
     out: list[Step] = []
-    claimed: set[str] = set()
     for i, errored in enumerate(steps):
-        if errored.kind != "tool_call" or errored.status != "error":
+        if errored.status != "error":
             continue
         tool = _tool_name(errored)
         edits: list[Step] = []
         for later in steps[i + 1 :]:
-            if later.subagent_id != errored.subagent_id or later.kind != "tool_call":
+            if later.subagent_id != errored.subagent_id:
                 continue
             if later.attributes.get("tool.context") != errored.attributes.get("tool.context"):
                 continue
-            if _tool_name(later) in _EDIT_TOOLS:
-                if (
-                    later.status == "ok"
-                    and not later.attributes.get("tool.shared_failure")
-                    and _finished_before(errored, later)
-                ):
-                    edits.append(later)
-            elif (
-                _tool_name(later) == tool
-                and later.status == "ok"
-                and _same_operation(errored, later)
-            ):
-                # A matching pass ends this episode, even if it preceded the edit.
-                if (
-                    later.step_id in claimed
-                    or later.attributes.get("tool.shared_failure")
-                    or not any(_finished_before(edit, later) for edit in edits)
-                ):
-                    break
-                claimed.add(later.step_id)
-                out.append(
-                    _decision(
-                        "reroute",
-                        later.started_at,
-                        [errored.step_id, later.step_id],
-                        f"fixed and re-verified after a failed {tool}",
-                        errored.subagent_id,
+            if _tool_name(later) == tool and _same_operation(errored, later):
+                # The next result supersedes this failure. Another failure needs
+                # its own subsequent edit. A bare pass ends the episode too.
+                if later.status == "ok" and any(_finished_before(edit, later) for edit in edits):
+                    out.append(
+                        _decision(
+                            "reroute",
+                            later.started_at,
+                            [errored.step_id, later.step_id],
+                            f"fixed and re-verified after a failed {tool}",
+                            errored.subagent_id,
+                        )
                     )
-                )
                 break
+            if (
+                _tool_name(later) in _EDIT_TOOLS
+                and later.status == "ok"
+                and _finished_before(errored, later)
+            ):
+                edits.append(later)
     return out
 
 

@@ -87,4 +87,5 @@ class Background:
         self.launches[key] = None
         command = launch["attributes"]["tool.arguments"].get("command")
         launch["status"] = None if outcome == "ok" and not direct(command) else outcome
+        launch["attributes"]["tool.background.terminal"] = True
         launch["ended_at"] = timestamp

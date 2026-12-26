@@ -126,7 +126,9 @@ receipt identify the same pending task within that file, session and agent. A te
 numeric exit of zero permits success. A nonzero exit or explicit failure is an error.
 Killed and cancelled tasks are interrupted. Ambiguous, missing and nonterminal evidence
 stays unknown. The first attributable terminal result supplies the observed end time.
-A poll's own success says nothing about the launched command.
+A poll's own success says nothing about the launched command. The path shown to
+the judge requires `tool.background.terminal` for background success, including
+when reading older launch records. Reading a trace never changes its saved status.
 
 The recorder assigns trace-local ordinals to contexts (`tool.context`) and shell
 commands with their available working directory (`tool.command.group`) before display
@@ -136,10 +138,12 @@ foreground shell command before inferring a repair. Call and result event indice
 `tool.result_index`) preserve receipt order even if timestamps tie or are absent. Older traces without these attributes use visible command
 text, agent context and step order. A visible scrub marker without a group cannot
 establish identity. New traces retain the pre-scrub syntax classification in
-`tool.command.direct`. The first matching pass ends the episode even without an edit.
+`tool.command.direct`. The next attributable result for the same operation ends the episode in receipt
+order. A new failure requires a new edit. Repeated call or receipt IDs in one
+context cannot support credit, even if they appear in separate messages.
 A failed edit cannot own a shared shell exit. Even when a uniquely flagged failed
 shell explains a batch failure, sibling results (`tool.shared_failure`) cannot
-establish a verified repair. This inference cannot certify a test count.
+establish a verified repair and appear as unknown in the judge path. This inference cannot certify a test count.
 
 ## OTel overlay mapping (appendix)
 

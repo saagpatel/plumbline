@@ -241,6 +241,7 @@ def test_imported_shell_trace_does_not_earn_pipeline_credit(tmp_path):
         if s["step_id"] == "retry":
             s["status"] = "ok"
     assert not infer_decisions(Trace.from_dict(trace))
+    assert "-> unknown" in build_prompt(Trace.from_dict(trace))
 
 
 def test_hidden_failure_signal_is_distinct_and_never_exports_stdout(tmp_path):
@@ -403,3 +404,85 @@ def test_flagged_shell_sibling_does_not_prove_repair(tmp_path):
     trace = Trace.from_dict(_record(tmp_path, events + other[:1] + retry))
     assert trace.steps_of_kind("tool_call")[-1].attributes["tool.shared_failure"] is True
     assert not infer_decisions(trace)
+
+    assert "Bash(command=pytest) -> unknown" in build_prompt(trace)
+    assert "Bash(command=pytest) -> ok" not in build_prompt(trace)
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("split", [True, False])
+def test_duplicate_receipts_never_prove_recovery(tmp_path, reverse, split):
+    args = {"command": "pytest"}
+    first = _pair("fail", "Bash", args, error=True) + _pair("edit", "Edit", {})
+    call, one = _pair("retry", "Bash", args, error=reverse)
+    two = _pair("retry", "Bash", args, error=not reverse)[1]
+    replies = [one, two]
+    if not split:
+        one["message"]["content"] += two["message"]["content"]
+        replies = [one]
+    trace = Trace.from_dict(_record(tmp_path, [*first, call, *replies]))
+    assert not infer_decisions(trace)
+    assert trace.steps_of_kind("tool_call")[-1].status is None
+    assert "Bash(command=pytest) -> ok" not in build_prompt(trace)
+
+
+@pytest.mark.parametrize("second_edit", [True, False])
+def test_each_observed_failure_needs_a_later_edit(tmp_path, second_edit):
+    args = {"command": "pytest"}
+    events = (
+        _pair("fail", "Bash", args, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("again", "Bash", args, error=True)
+    )
+    if second_edit:
+        events += _pair("another", "Edit", {})
+    events += _pair("retry", "Bash", args)
+    decisions = infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+    if second_edit:
+        assert len(decisions) == 1
+        assert decisions[0].attributes["agent.decision.evidence"] == ["again", "retry"]
+    else:
+        assert not decisions
+
+
+@pytest.mark.parametrize("first_issued", [True, False])
+@pytest.mark.parametrize("failure_last", [True, False])
+def test_concurrent_calls_resolve_in_receipt_order(tmp_path, first_issued, failure_last):
+    args = {"command": "pytest"}
+    a, failed = _pair("fail", "Bash", args, error=True)
+    b, passed = _pair("pass", "Bash", args)
+    events = ([a, b] if first_issued else [b, a]) + (
+        [passed, failed] if failure_last else [failed, passed]
+    )
+    events += _pair("edit", "Edit", {}) + _pair("retry", "Bash", args)
+    decisions = infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+    assert bool(decisions) is failure_last
+
+
+@pytest.mark.parametrize("repeat", ["request", "receipt"])
+def test_duplicate_poll_cannot_close_launch(tmp_path, repeat):
+    poll = _poll(exitCode=0)
+    copy = _poll(exitCode=0)
+    events = _launch() + poll + [copy[0] if repeat == "request" else copy[1]]
+    assert _step(tmp_path, events)["status"] is None
+
+
+def test_judge_distinguishes_completed_task_from_legacy_launch(tmp_path):
+    trace = _record(tmp_path, _launch() + _poll(exitCode=0))
+    assert "Bash(command=pytest, run_in_background=True) -> ok" in build_prompt(
+        Trace.from_dict(trace)
+    )
+    step = next(x for x in trace["steps"] if x["step_id"] == "launch")
+    step["attributes"].pop("tool.background.terminal")
+    assert "Bash(command=pytest, run_in_background=True) -> unknown" in build_prompt(
+        Trace.from_dict(trace)
+    )
+    assert step["status"] == "ok"
+
+
+def test_alternate_exit_spelling_cannot_hide_error(tmp_path):
+    events = _pair("launch", "Bash", {"command": "pytest"}, {"exit_code": 7})
+    assert _step(tmp_path, events)["status"] == "error"
+    poll = _poll(exitCode=0)
+    poll[1]["toolUseResult"]["exit_code"] = 3
+    assert _step(tmp_path, _launch() + poll)["status"] is None

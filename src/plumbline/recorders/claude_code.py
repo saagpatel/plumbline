@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -119,7 +120,7 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
     events, blockers, boundaries = _read_streams(Path(main_path))
     run = _build_run(events)
     steps: list[JsonObj] = []
-    calls = _Calls()
+    calls = _Calls(events, boundaries)
     last_ts = run["started_at"]
     last_mode: str | None = None
     mode_seq = 0
@@ -140,7 +141,8 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
                     block_id = block.get("id") or f"ev{idx}_tu{j}"
                     step = _tool_step(ev, block, sub_id, ts, block_id)
                     steps.append(step)
-                    calls.register(step, ev, idx)
+                    if isinstance(block.get("id"), str) and block["id"].strip():
+                        calls.register(step, ev, idx)
         elif etype == "user":
             calls.receive(ev, idx)
         elif etype == "system":
@@ -165,7 +167,7 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
 
 def _content(ev: JsonObj) -> list[JsonObj]:
     content = _as_dict(ev.get("message")).get("content")
-    return content if isinstance(content, list) else []
+    return [b for b in content if isinstance(b, dict)] if isinstance(content, list) else []
 
 
 def _attribution(ev: JsonObj) -> JsonObj | None:
@@ -243,29 +245,43 @@ def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_i
 class _Calls:
     """Pair calls within one source file, session and agent before display scrubbing."""
 
-    def __init__(self) -> None:
+    def __init__(self, events: list[JsonObj], boundaries: set[int]) -> None:
         self.commands: dict[tuple[str, str, str], int] = {}
-        self.contexts: dict[tuple[str, str], int] = {}
-        self.next_context = 0
-        self.pending: dict[tuple[int, str], JsonObj | None] = {}
+        self.pending: dict[tuple[int, str], JsonObj] = {}
         self.background = Background()
+        # Pairing must not depend on which conflicting block appeared first.
+        # Check uniqueness across messages before a poll can close a launch.
+        contexts: dict[tuple[int, str, str], int] = {}
+        self.scope: dict[int, int] = {}
+        uses: Counter[tuple[int, str]] = Counter()
+        receipts: Counter[tuple[int, str]] = Counter()
+        source = 0
+        for idx, ev in enumerate(events):
+            if idx in boundaries:
+                source += 1
+            key = (source, str(ev.get("sessionId", "")), str(ev.get("agentId", "")))
+            ctx = contexts.setdefault(key, len(contexts))
+            self.scope[idx] = ctx
+            for block in _content(ev):
+                if ev.get("type") == "assistant" and block.get("type") == "tool_use":
+                    uid = block.get("id")
+                    if isinstance(uid, str) and uid.strip():
+                        uses[ctx, uid] += 1
+                if ev.get("type") == "user" and block.get("type") == "tool_result":
+                    uid = block.get("tool_use_id")
+                    if isinstance(uid, str) and uid.strip():
+                        receipts[ctx, uid] += 1
+        self.pairs = {key for key, n in uses.items() if n == 1 and receipts[key] == 1}
 
     def new_file(self) -> None:
-        self.contexts.clear()
         self.pending.clear()
         self.background = Background()
 
-    def context(self, ev: JsonObj) -> int:
-        key = (str(ev.get("sessionId", "")), str(ev.get("agentId", "")))
-        if key not in self.contexts:
-            self.contexts[key] = self.next_context
-            self.next_context += 1
-        return self.contexts[key]
-
     def register(self, step: JsonObj, ev: JsonObj, idx: int) -> None:
-        ctx = self.context(ev)
+        ctx = self.scope[idx]
         key = (ctx, step["step_id"])
-        self.pending[key] = None if key in self.pending else step
+        if key in self.pairs:
+            self.pending[key] = step
         attrs = step["attributes"]
         attrs["tool.context"] = ctx
         attrs["tool.call_index"] = idx
@@ -276,16 +292,16 @@ class _Calls:
             attrs["tool.command.direct"] = direct(command)
             identity = (command, str(ev.get("cwd", "")), str(args.get("cwd", "")))
             attrs["tool.command.group"] = self.commands.setdefault(identity, len(self.commands))
-        if attrs.get("gen_ai.tool.name") == "TaskOutput":
+        if attrs.get("gen_ai.tool.name") == "TaskOutput" and key in self.pending:
             self.background.request(ctx, step["step_id"], args)
 
     def receive(self, ev: JsonObj, idx: int) -> None:
-        ctx = self.context(ev)
+        ctx = self.scope[idx]
         results = [b for b in _content(ev) if b.get("type") == "tool_result"]
         shared = _as_dict(ev.get("toolUseResult"))
         # Per-block error flags identify a failed Bash in an ordinary batch.
         # A failed edit, unmatched ID or duplicate block cannot explain a shell exit.
-        ids = [b.get("tool_use_id", "") for b in results]
+        ids = [uid if isinstance(uid := b.get("tool_use_id"), str) else "" for b in results]
         flagged = [
             call
             for b, uid in zip(results, ids, strict=True)
@@ -294,7 +310,7 @@ class _Calls:
             and is_shell(call["attributes"])
         ]
         unique_failure = len(flagged) == 1 and len(ids) == len(set(ids))
-        shared_exit = _nonzero_integer_exit(shared.get("exitCode"))
+        shared_exit = _failed_exit(shared)
         ambiguous = len(results) > 1 and (
             shared.get("interrupted") or (shared_exit and not unique_failure)
         )
@@ -307,11 +323,9 @@ class _Calls:
             or shared_exit
         ):
             self.background.unassigned(ctx, shared)
-        for block in results:
-            key = (ctx, block.get("tool_use_id", ""))
-            step = self.pending.get(key)
+        for block, uid in zip(results, ids, strict=True):
+            step = self.pending.pop((ctx, uid), None)
             if step is not None:
-                self.pending[key] = None
                 if ambiguous and not block.get("is_error"):
                     continue
                 if len(results) > 1 and shared_exit and not block.get("is_error"):
@@ -321,6 +335,10 @@ class _Calls:
                 step["attributes"]["tool.result_index"] = idx
                 _merge_result(step, block, ev, sole_result=len(results) == 1)
                 _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)
+
+
+def _failed_exit(result: JsonObj) -> bool:
+    return any(_nonzero_integer_exit(result.get(k)) for k in ("exitCode", "exit_code"))
 
 
 def _nonzero_integer_exit(value: object) -> bool:
@@ -336,9 +354,7 @@ def _merge_result(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bo
     if result.get("interrupted"):
         step["status"] = "interrupted"
     elif block.get("is_error") or (
-        sole_result
-        and is_shell(step["attributes"])
-        and _nonzero_integer_exit(result.get("exitCode"))
+        sole_result and is_shell(step["attributes"]) and _failed_exit(result)
     ):
         step["status"] = "error"
     else:
@@ -369,9 +385,7 @@ def _observe_shell(
             step["status"] = None
             if mentions_failure(result.get("stdout")):
                 attrs["tool.output.failure_hint"] = True
-    elif attrs.get("gen_ai.tool.name") == "TaskOutput" and not _nonzero_integer_exit(
-        result.get("exitCode")
-    ):
+    elif attrs.get("gen_ai.tool.name") == "TaskOutput" and not _failed_exit(result):
         background.poll(scope, step["step_id"], result, ev.get("timestamp"))
 
 

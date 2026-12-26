@@ -18,6 +18,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from plumbline.shell import direct, is_shell
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
@@ -70,6 +72,26 @@ class Step:
     attributes: Mapping[str, Any] = field(default_factory=dict)
     attribution: Mapping[str, Any] | None = None
     ended_at: str | None = None
+
+    @property
+    def verification_status(self) -> str | None:
+        """Use the same evidence for the judge path and structural inference."""
+        if self.status != "ok":
+            return self.status
+        attrs = self.attributes
+        if attrs.get("tool.shared_failure"):
+            return None
+        if is_shell(attrs):
+            args = attrs.get("tool.arguments") or {}
+            if not isinstance(args, Mapping):
+                return None
+            if (attrs.get("tool.background") or args.get("run_in_background")) and attrs.get(
+                "tool.background.terminal"
+            ) is not True:
+                return None
+            if attrs.get("tool.command.direct", direct(args.get("command"))) is not True:
+                return None
+        return self.status
 
 
 @dataclass(frozen=True)
@@ -139,7 +161,7 @@ def _path_node(step: Step) -> PathNode:
         name=name,
         args=args,
         failure_hint=step.attributes.get("tool.output.failure_hint") is True,
-        status=step.status,
+        status=step.verification_status,
         subagent_id=step.subagent_id,
     )
 

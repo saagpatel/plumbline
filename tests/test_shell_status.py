@@ -447,3 +447,30 @@ def test_no_result_hint_on_an_open_launch(tmp_path, launch_first):
     assert step["attributes"]["tool.background_task_ids"] == ["task"]
     assert "tool.output.failure_hint" not in step["attributes"]
     assert "PRIVATE_FIXTURE" not in json.dumps(raw)
+
+
+@pytest.mark.parametrize(
+    ("summary", "hint"),
+    [
+        ("Passed: 12  Failures: 0  Errors: 0", False),
+        ("Tests: 12\nErrors: 0", False),
+        ("Tests: 12\r\nErrors = 0", False),
+        ("12\nfailed", False),
+        ("Tests: 12 Errors = 0", False),
+        ("Tests: 12 Errors = 1", True),
+        ("Passed: 12 Failed: 0", False),
+        ("Failed! - Failed: 1, Passed: 0, Skipped: 0, Total: 1", True),
+        ("Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1", False),
+        ("Tests: 1 failed, 7 passed", True),
+        ("Passed: 12 \x1b[32mFailures\x1b[0m: 0", False),
+        ("Tests: 22  Failures=0  Errors=1", True),
+    ],
+)
+def test_summary_count_belongs_to_its_own_field(tmp_path, summary, hint):
+    raw = _record(
+        tmp_path, "./check | tail", {"exitCode": 0, "stdout": "PRIVATE_FIXTURE " + summary}
+    )
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
+    assert raw["steps"][1]["status"] is None

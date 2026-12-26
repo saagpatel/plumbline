@@ -300,15 +300,20 @@ def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
         )
     else:
         outputs.append(content)
-    return any(
-        isinstance(output, str)
-        and re.search(
-            r"\b[1-9][0-9]*\s+(?:failed|failures?|errors?)\b"
-            r"|\b(?:failures?|errors?)\s*[:=]\s*[1-9][0-9]*\b",
-            re.sub(r"(?:\x1b\[|\x9b)[0-9;:]*m", "", output[-8192:]),
+    return any(isinstance(output, str) and _mentions_failure(output[-8192:]) for output in outputs)
+
+
+def _mentions_failure(text: str) -> bool:
+    # A label with its own separator takes its own count. Never borrow the
+    # previous field's value in "Passed: 12 Failures: 0" or across lines.
+    plain = re.sub(r"(?:\x1b\[|\x9b)[0-9;:]*m", "", text)
+    return bool(
+        re.search(
+            r"\b[1-9][0-9]*[ \t]+(?:failed|failures?|errors?)\b(?![ \t]*[:=])"
+            r"|\b(?:failed|failures?|errors?)[ \t]*[:=][ \t]*[1-9][0-9]*\b",
+            plain,
             re.IGNORECASE,
         )
-        for output in outputs
     )
 
 

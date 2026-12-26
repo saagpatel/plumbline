@@ -444,10 +444,13 @@ def test_shared_exit_keeps_positions_but_not_status_or_background_end(tmp_path):
     assert "tool.result_index" not in calls[-1]["attributes"]
 
 
-def test_later_poll_only_batch_preserves_observed_failure(tmp_path):
+@pytest.mark.parametrize("other_tool", ["TaskOutput", "Read", "Edit"])
+def test_later_poll_batch_preserves_observed_failure(tmp_path, other_tool):
     before = _launch() + _poll("failed", exitCode=9)
     a, combined = _poll("again", exitCode=0)
-    b, other = _poll("more", exitCode=0)
+    b, other = (
+        _poll("more", exitCode=0) if other_tool == "TaskOutput" else _pair("more", other_tool, {})
+    )
     combined["toolUseResult"]["backgroundTaskId"] = "task"
     combined["message"]["content"] += other["message"]["content"]
     assert _step(tmp_path, [*before, a, b, combined]) == _step(tmp_path, before)
@@ -511,3 +514,53 @@ def test_scrub_collisions_keep_local_references(tmp_path):
     assert [s["caused_by"] for s in raw["steps"] if s["kind"] == "hook"] == [
         s["step_id"] for s in raw["steps"] if s["kind"] == "tool_call"
     ]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "time coproc false",
+        "time -p coproc pytest",
+        "time -p -- coproc pytest",
+        "time time coproc pytest",
+        "! time coproc pytest",
+        "time -p ! coproc pytest",
+    ],
+)
+def test_timed_coprocess_is_not_verification(tmp_path, command):
+    events = (
+        _pair("failed", "Bash", {"command": "pytest"}, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("bg", "Bash", {"command": command}, {"exitCode": 0})
+    )
+    trace = Trace.from_dict(_record(tmp_path, events))
+    bg = trace.steps_of_kind("tool_call")[-1]
+    assert bg.status is None
+    assert bg.attributes["tool.shell.async"] is True
+    assert not infer_decisions(trace)
+
+
+def test_forward_hook_cannot_create_cycle(tmp_path):
+    hook = _hook("later")
+    call, reply = _pair("later", "Bash", {"command": "pytest"})
+    call["parentUuid"] = "u0"
+    raw = _record(tmp_path, [hook, call, reply])
+    _validate_trace(raw)
+    recorded = next(s for s in raw["steps"] if s["kind"] == "hook")
+    assert not recorded.get("caused_by")
+    assert "harness.hook.target_step_id" not in recorded["attributes"]
+    tool = next(s for s in raw["steps"] if s["kind"] == "tool_call")
+    assert tool["parent_step_id"] == recorded["step_id"]
+
+
+def test_structured_poll_with_foreground_shell_keeps_prior_result(tmp_path):
+    before = _launch() + _poll("failed", exitCode=9)
+    a, combined = _poll("again", exitCode=0)
+    b, other = _pair("check", "Bash", {"command": "pwd"})
+    combined["toolUseResult"]["backgroundTaskId"] = "task"
+    combined["message"]["content"] += other["message"]["content"]
+    raw = _record(tmp_path, [*before, a, b, combined])
+    assert next(s for s in raw["steps"] if s["step_id"] == "launch") == _step(tmp_path, before)
+    check = next(s for s in raw["steps"] if s["step_id"] == "check")
+    assert check["ended_at"] == combined["timestamp"]
+    assert "tool.background" not in check["attributes"]

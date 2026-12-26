@@ -29,7 +29,7 @@ def link_steps(
     indexed: list[tuple[Obj, int]],
     events: list[Obj],
     scopes: dict[int, int],
-    tools: dict[tuple[int, str], Obj | None],
+    tools: dict[tuple[int, str], tuple[int, Obj] | None],
     *,
     scrub: bool,
 ) -> None:
@@ -60,9 +60,9 @@ def link_steps(
             target = attrs.pop("harness.hook.target_step_id", None)
             call = tools.get((ctx, target)) if isinstance(target, str) else None
             step.pop("caused_by", None)
-            if call:
-                step["caused_by"] = call["step_id"]
-                attrs["harness.hook.target_step_id"] = call["step_id"]
+            if call and call[0] < idx:
+                step["caused_by"] = call[1]["step_id"]
+                attrs["harness.hook.target_step_id"] = call[1]["step_id"]
         elif step["kind"] == "decision":
             step["caused_by"] = by_event[idx]
             attrs["agent.decision.evidence"] = [by_event[idx]]

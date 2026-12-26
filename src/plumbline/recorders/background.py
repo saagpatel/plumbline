@@ -70,6 +70,24 @@ class Background:
             key = (scope, task_id)
             self.launches[key] = None if key in self.launches else step
 
+    def identifies_poll(self, scope: int, calls: list[Obj | None], result: Obj) -> bool:
+        """Can a shared ID only describe the nested poll rather than a new launch?"""
+        task = result.get("task")
+        uid = _matching_id(result, "backgroundTaskId")
+        if (
+            not uid
+            or not isinstance(task, dict)
+            or _matching_id(task, "id", "task_id", "taskId") != uid
+        ):
+            return False
+        found = False
+        for call in calls:
+            if not call or call["attributes"].get("tool.arguments", {}).get("run_in_background"):
+                return False
+            if self.polls.get((scope, call["step_id"])) == uid:
+                found = True
+        return found
+
     def poll(self, scope: int, step: Obj, result: Obj) -> None:
         task = result.get("task")
         task_id = self.polls.pop((scope, step["step_id"]), None)

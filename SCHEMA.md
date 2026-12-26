@@ -136,7 +136,8 @@ receipt, starting at zero. An open launch has no terminal receipt position.
 Request and receipt matching uses source IDs before display scrubbing.
 The exported trace uses distinct step IDs even when inputs repeat an ID
 or scrubbing makes IDs look alike. Links use unique targets within the
-originating file, session and agent. Unresolved edges are omitted or null.
+originating file, session and agent. Parents and hook targets must precede
+the referring event. Unresolved edges are omitted or null.
 
 Repeated identifiers or a source message reference conflicting with the known
 origin cannot establish completion. Shell wrappers and variable expansions
@@ -149,7 +150,8 @@ The scorer's launch-order repair heuristic excludes background commands
 and task polls. A background call to the same tool ends the candidate
 sequence. The recorder also marks a top-level shell background operator
 (`tool.shell.async`) for this boundary. A standalone ampersand differs
-from a quoted literal, a redirection or a logical AND. The recorded end
+from a quoted literal, a redirection or a logical AND. A coprocess is
+asynchronous even under a time prefix. The recorded end
 of the parent shell does not establish completion of a detached job. Recording never changes a previously saved trace.
 
 ## OTel overlay mapping (appendix)

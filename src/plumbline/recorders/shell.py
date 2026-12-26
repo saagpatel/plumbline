@@ -17,8 +17,10 @@ def direct(command: object) -> bool:
     """Could the shell result be used as evidence about a single operation?"""
     if not isinstance(command, str) or not command.strip() or "\n" in command:
         return False
+    if asynchronous(command):
+        return False
     return bool(_FILTER.fullmatch(command.strip())) or not re.search(
-        r"[|;&!(){}$\x60]|^\s*(?:eval|coproc)\b|\b(?:[bdkz]?ash|[zkc]?sh|fish)\b.*\s-[a-zA-Z]*c",
+        r"[|;&!(){}$\x60]|\beval\b|\b(?:[bdkz]?ash|[zkc]?sh|fish)\b.*\s-[a-zA-Z]*c",
         command,
     )
 
@@ -44,13 +46,20 @@ _TOKENS = re.compile(
 )
 
 
+# Bash allows time, time -p and negation as pipeline prefixes. Only a
+# reserved word in command position opens a coprocess.
+_COPROC = re.compile(
+    r"(?:^|[;&|()\n])\s*(?:(?:time|!|-p|--|if|then|elif|else|do|while|until|\{)\s+)*coproc(?=$|[\s;&|()])"
+)
+
+
 def asynchronous(command: object) -> bool:
     if not isinstance(command, str):
         return False
     # Retain separator tokens, mask quoted arguments, escaped characters and
     # comments. A word used as a search term is not a command.
     masked = _TOKENS.sub(lambda m: m[0] if m[0] in {"&&", "|&", ";&", "&"} else "_", command)
-    return bool(re.search(r"(?:^|[;&|\n])\s*coproc\b", masked)) or any(
+    return bool(_COPROC.search(masked)) or any(
         m.lastgroup == "job" for m in _TOKENS.finditer(command)
     )
 

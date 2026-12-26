@@ -257,7 +257,7 @@ class _Calls:
     """Pair calls within one source file, session and agent before display scrubbing."""
 
     def __init__(self, events: list[JsonObj], boundaries: set[int]) -> None:
-        self.tools: dict[tuple[int, str], JsonObj | None] = {}
+        self.tools: dict[tuple[int, str], tuple[int, JsonObj] | None] = {}
         self.origins: dict[tuple[int, str], object] = {}
         self.pending: dict[tuple[int, str], JsonObj] = {}
         self.background = Background()
@@ -292,7 +292,7 @@ class _Calls:
     def register(self, step: JsonObj, ev: JsonObj, idx: int) -> None:
         ctx = self.scope[idx]
         key = (ctx, step["step_id"])
-        self.tools[key] = None if key in self.tools else step
+        self.tools[key] = None if key in self.tools else (idx, step)
         if key not in self.pairs:
             return
         self.pending[key] = step
@@ -328,6 +328,13 @@ class _Calls:
         ]
         shared = _as_dict(ev.get("toolUseResult"))
         pairs = [(n, b, self.matching(ctx, b, ev)) for n, b in results]
+        if len(pairs) > 1 and self.background.identifies_poll(
+            ctx, [call for _, _, call in pairs], shared
+        ):
+            # This metadata describes retrieval only. It cannot launch a sibling
+            # or provide a per-command exit. Do not settle from a shared poll.
+            shared = {k: v for k, v in shared.items() if k != "backgroundTaskId"}
+            ev = {**ev, "toolUseResult": shared}
         # Per-block error flags identify a failed Bash in an ordinary batch.
         # A failed edit, unmatched ID or duplicate block cannot explain a shell exit.
         unique_failure = (
@@ -343,13 +350,14 @@ class _Calls:
             shared.get("interrupted") or (shared_exit and not unique_failure)
         )
         owner = pairs[0][2] if len(pairs) == 1 else None
-        is_poll = bool(pairs) and all(
-            call is not None and call["attributes"].get("gen_ai.tool.name") == "TaskOutput"
-            for _, _, call in pairs
+        # A poll can repeat its task ID alongside unrelated reads or edits.
+        # Only a possible launch (including an unbound receipt) can collide.
+        possible_launch = not pairs or any(
+            call is None or is_shell(call["attributes"]) for _, _, call in pairs
         )
         if (
             shared.get("backgroundTaskId")
-            and not is_poll
+            and possible_launch
             and (
                 not owner
                 or not is_shell(owner["attributes"])

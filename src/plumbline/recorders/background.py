@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from plumbline.recorders.shell import direct
+from plumbline.recorders.shell import direct, mentions_failure
 
 Obj = dict[str, Any]
 
@@ -47,6 +47,7 @@ class Background:
     def __init__(self) -> None:
         self.launches: dict[tuple[int, str], Obj | None] = {}
         self.polls: dict[tuple[int, str], str] = {}
+        self.terminal: dict[tuple[int, str], tuple[Obj, Obj, str]] = {}
 
     def request(self, scope: int, call_id: str, args: Obj) -> None:
         task_id = _matching_id(args, "task_id", "taskId")
@@ -89,10 +90,23 @@ class Background:
         outcome = _terminal(task)
         if launch is None or outcome is None:
             return
-        self.launches[key] = None
-        command = launch["attributes"]["tool.arguments"].get("command")
-        launch["status"] = None if outcome == "ok" and not direct(command) else outcome
-        launch["attributes"]["tool.background.terminal"] = True
-        for key in ("tool.result_index", "tool.result_block"):
-            launch["attributes"][key] = step["attributes"][key]
-        launch["ended_at"] = step["ended_at"]
+        self.terminal.setdefault(key, (step, task, outcome))
+
+    def settle(self) -> None:
+        """Only commit a poll after later acknowledgements can no longer collide."""
+        for key, (step, task, outcome) in self.terminal.items():
+            launch = self.launches.get(key)
+            if launch is None:
+                continue
+            attrs = launch["attributes"]
+            command = attrs["tool.arguments"].get("command")
+            if outcome == "ok" and not direct(command):
+                launch["status"] = None
+                if any(mentions_failure(task.get(k)) for k in ("output", "stdout", "stderr")):
+                    attrs["tool.output.failure_hint"] = True
+            else:
+                launch["status"] = outcome
+            attrs["tool.background.terminal"] = True
+            for field in ("tool.result_index", "tool.result_block"):
+                attrs[field] = step["attributes"][field]
+            launch["ended_at"] = step["ended_at"]

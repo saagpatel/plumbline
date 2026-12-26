@@ -313,3 +313,57 @@ def test_conflicting_outer_poll_id_cannot_close_task(tmp_path):
     poll = _poll(exitCode=0)
     poll[1]["toolUseResult"]["task_id"] = "other"
     assert _step(tmp_path, _launch() + poll)["status"] is None
+
+
+@pytest.mark.parametrize("background_first", [True, False])
+def test_delayed_terminal_receipt_cannot_infer_a_repair(tmp_path, background_first):
+    edit = _pair("edit", "Edit", {})
+    cmd = {"command": "pytest"}
+    events = (
+        _launch() + edit + _pair("pass", "Bash", cmd) + _poll(exitCode=7)
+        if background_first
+        else _pair("fail", "Bash", cmd, error=True) + edit + _launch() + _poll(exitCode=0)
+    )
+    assert not infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+
+
+@pytest.mark.parametrize(("task_id", "expected"), [("task", "error"), ("other", None)])
+def test_poll_with_outer_task_id(tmp_path, task_id, expected):
+    poll = _poll(exitCode=9)
+    poll[1]["toolUseResult"]["backgroundTaskId"] = task_id
+    assert _step(tmp_path, _launch() + poll)["status"] == expected
+
+
+def test_overlapping_ack_arriving_after_poll_invalidates_completion(tmp_path):
+    other = _launch("another")
+    events = _launch() + other[:1] + _poll(exitCode=0) + other[1:]
+    for s in _record(tmp_path, events)["steps"]:
+        if s["step_id"] in ("launch", "another"):
+            assert s["status"] is None
+            assert not s.get("ended_at")
+            assert "tool.result_index" not in s["attributes"]
+
+
+def test_contradictory_receipt_without_known_request_origin(tmp_path):
+    events = _pair("launch", "Bash", {"command": "pytest"})
+    events[1]["sourceToolAssistantUUID"] = "a"
+    events[1]["message"]["content"][0]["sourceToolAssistantUUID"] = "b"
+    path = tmp_path / "fixture.jsonl"
+    path.write_text("\n".join(map(json.dumps, events)))
+    assert Trace.from_dict(record_session(path)).steps_of_kind("tool_call")[0].status is None
+
+
+def test_result_block_is_an_index_into_original_content(tmp_path):
+    poll = _poll(exitCode=0)
+    poll[1]["message"]["content"].insert(0, {"type": "text", "text": "fixture"})
+    calls = Trace.from_dict(_record(tmp_path, _launch() + poll)).steps_of_kind("tool_call")
+    assert [s.attributes["tool.result_block"] for s in calls] == [1, 1]
+
+
+@pytest.mark.parametrize("field", ["output", "stdout", "stderr"])
+def test_background_pipeline_terminal_hint_stays_private(tmp_path, field):
+    poll = _poll(exitCode=0, **{field: "PRIVATE_TEXT 4 failed"})
+    raw = _record(tmp_path, _launch(command="pytest | tail") + poll)
+    assert "PRIVATE_TEXT" not in json.dumps(raw)
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert "unknown (output mentions failures" in prompt

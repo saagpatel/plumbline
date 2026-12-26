@@ -153,6 +153,7 @@ def record_session(  # noqa: C901 - linear event dispatcher; clearer flat than s
             step, last_mode = _mode_step(ev, etype, last_mode, mode_seq, ts)
             steps.append(step)
 
+    calls.background.settle()
     if infer_text_decisions:
         steps.extend(_text_decision_steps(events))
 
@@ -276,7 +277,6 @@ class _Calls:
     def new_file(self) -> None:
         self.pending.clear()
         self.origins.clear()
-        self.background = Background()
 
     def register(self, step: JsonObj, ev: JsonObj, idx: int) -> None:
         ctx = self.scope[idx]
@@ -294,24 +294,34 @@ class _Calls:
         if not isinstance(uid, str):
             return None
         key = (ctx, uid)
-        origin = self.origins.get(key)
-        if origin is not None and any(
-            row.get("sourceToolAssistantUUID") not in (None, origin) for row in (block, ev)
-        ):
+        sources = [
+            self.origins.get(key),
+            ev.get("sourceToolAssistantUUID"),
+            block.get("sourceToolAssistantUUID"),
+        ]
+        known = [value for value in sources if value is not None]
+        if any(not isinstance(v, str) or not v.strip() or v != known[0] for v in known):
             return None
         return self.pending.get(key)
 
     def receive(self, ev: JsonObj, idx: int) -> None:
         ctx = self.scope[idx]
-        results = [b for b in _content(ev) if b.get("type") == "tool_result"]
+        content = _as_dict(ev.get("message")).get("content")
+        if not isinstance(content, list):
+            return
+        results = [
+            (n, _as_dict(b))
+            for n, b in enumerate(content)
+            if isinstance(b, dict) and b.get("type") == "tool_result"
+        ]
         shared = _as_dict(ev.get("toolUseResult"))
-        pairs = [(b, self.matching(ctx, b, ev)) for b in results]
+        pairs = [(n, b, self.matching(ctx, b, ev)) for n, b in results]
         # Per-block error flags identify a failed Bash in an ordinary batch.
         # A failed edit, unmatched ID or duplicate block cannot explain a shell exit.
         unique_failure = (
             sum(
                 1
-                for block, call in pairs
+                for _, block, call in pairs
                 if call and block.get("is_error") is True and is_shell(call["attributes"])
             )
             == 1
@@ -320,16 +330,21 @@ class _Calls:
         ambiguous = len(results) > 1 and (
             shared.get("interrupted") or (shared_exit and not unique_failure)
         )
-        owner = pairs[0][1] if len(pairs) == 1 else None
-        if shared.get("backgroundTaskId") and (
-            not owner
-            or not is_shell(owner["attributes"])
-            or results[0].get("is_error")
-            or shared.get("interrupted")
-            or shared_exit
+        owner = pairs[0][2] if len(pairs) == 1 else None
+        is_poll = owner and owner["attributes"].get("gen_ai.tool.name") == "TaskOutput"
+        if (
+            shared.get("backgroundTaskId")
+            and not is_poll
+            and (
+                not owner
+                or not is_shell(owner["attributes"])
+                or results[0][1].get("is_error")
+                or shared.get("interrupted")
+                or shared_exit
+            )
         ):
             self.background.unassigned(ctx, shared)
-        for position, (block, step) in enumerate(pairs):
+        for position, block, step in pairs:
             if step is not None:
                 if ambiguous and not block.get("is_error"):
                     continue
@@ -400,7 +415,7 @@ def _observe_shell(
         elif not direct(args.get("command")):
             # An aggregate shell success cannot certify the individual stages.
             step["status"] = None
-            if mentions_failure(result.get("stdout")):
+            if any(mentions_failure(result.get(k)) for k in ("stdout", "stderr", "output")):
                 attrs["tool.output.failure_hint"] = True
     elif attrs.get("gen_ai.tool.name") == "TaskOutput":
         background.poll(scope, step, result)

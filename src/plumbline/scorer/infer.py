@@ -97,6 +97,17 @@ def _reroute_after_denial(trace: Trace, bypassed: set[str]) -> list[Step]:
     return out
 
 
+def _asynchronous(step: Step) -> bool:
+    # This heuristic walks launch order. Neither a task poll nor a command
+    # that completed later can establish a synchronous repair sequence.
+    args = step.attributes.get("tool.arguments")
+    return bool(
+        _tool_name(step) == "TaskOutput"
+        or step.attributes.get("tool.background")
+        or (isinstance(args, dict) and args.get("run_in_background"))
+    )
+
+
 def _reroute_after_error(trace: Trace) -> list[Step]:
     """A failed tool call, then an edit, then the same tool succeeding.
 
@@ -107,13 +118,15 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
     out: list[Step] = []
     claimed: set[str] = set()
     for i, errored in enumerate(steps):
-        if errored.kind != "tool_call" or errored.status != "error":
+        if errored.kind != "tool_call" or errored.status != "error" or _asynchronous(errored):
             continue
         tool = _tool_name(errored)
         edited = False
         for later in steps[i + 1 :]:
             if later.subagent_id != errored.subagent_id or later.kind != "tool_call":
                 continue
+            if _tool_name(later) == tool and _asynchronous(later):
+                break
             if _tool_name(later) in _EDIT_TOOLS:
                 edited = True
             elif (

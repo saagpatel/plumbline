@@ -114,7 +114,7 @@ that earlier tests passed. The Claude Code recorder leaves apparent success unkn
 Explicit errors and interruptions remain visible. The check uses conservative syntax
 markers, including pipes, ampersands, semicolons and newlines. It can withhold success for
 non-test pipelines and quoted literals too. Simple quoted pytest and Go filters are
-recognized. When an ambiguous result's structured stdout ends with a visible failure
+recognized. When an ambiguous result's structured output ends with a visible failure
 count (within the last 8,192 characters), a boolean `tool.output.failure_hint` distinguishes
 that warning in the judge prompt. Output text is never copied into this attribute.
 A count could come from another operation. Neither its presence nor its absence can
@@ -126,6 +126,9 @@ receipt identify the same pending task within that file, session and agent. A te
 numeric exit of zero permits success. A nonzero exit or explicit failure is an error.
 Killed and cancelled tasks are interrupted. Ambiguous, missing and nonterminal evidence
 stays unknown. The first attributable terminal result supplies the observed end time.
+A task ID reused in that context cannot settle either launch, even if the
+collision is discovered after a poll. A warning on ambiguous commands uses
+only structured stdout, stderr or output on the attributable receipt or task.
 A poll's own success says nothing about the launched command. For shell calls
 and task polls, `tool.result_index` and `tool.result_block` locate the observed
 receipt, starting at zero. An open launch has no terminal receipt position.
@@ -137,8 +140,9 @@ failure in a batch leaves other explicit per-block statuses intact. When
 a shared nonzero exit cannot verify individual sibling calls, the scorer and judge
 show them as unknown (`tool.shared_failure`).
 
-These rules describe newly recorded calls. They do not reinterpret historical
-traces or determine whether a later action fixed an earlier error.
+The scorer's launch-order repair heuristic excludes background commands
+and task polls. A background call to the same tool ends the candidate
+sequence. Recording never changes a previously saved trace.
 
 ## OTel overlay mapping (appendix)
 

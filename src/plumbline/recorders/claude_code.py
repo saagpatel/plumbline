@@ -288,6 +288,30 @@ def _masked_exit(command: object) -> bool:
     )
 
 
+def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
+    """Inspect bounded text only. Do not copy the output into the trace."""
+    content = block.get("content")
+    outputs = [result.get(k) for k in ("stdout", "stderr", "output")]
+    if isinstance(content, list):
+        outputs.extend(
+            item.get("text")
+            for item in content[-16:]
+            if isinstance(item, dict) and item.get("type") == "text"
+        )
+    else:
+        outputs.append(content)
+    return any(
+        isinstance(output, str)
+        and re.search(
+            r"\b[1-9][0-9]*\s+(?:failed|failures?|errors?)\b"
+            r"|\b(?:failures?|errors?)\s*[:=]\s*[1-9][0-9]*\b",
+            re.sub(r"(?:\x1b\[|\x9b)[0-9;:]*m", "", output[-8192:]),
+            re.IGNORECASE,
+        )
+        for output in outputs
+    )
+
+
 def _launch_receipt(result: JsonObj) -> bool:
     task_id = result.get("backgroundTaskId")
     return isinstance(task_id, str) and bool(task_id.strip())
@@ -341,7 +365,10 @@ def _record_shell(
         ids = attrs.setdefault("tool.background_task_ids", [])
         if result["backgroundTaskId"] not in ids:
             ids.append(result["backgroundTaskId"])
+        attrs.pop("tool.output.failure_hint", None)
     background = bool(attrs.get("tool.background"))
+    if sole_result and not background and _failure_hint(block, result):
+        attrs["tool.output.failure_hint"] = True
 
     evidence = _evidence(
         block,

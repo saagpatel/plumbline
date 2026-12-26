@@ -307,9 +307,18 @@ def _mentions_failure(text: str) -> bool:
     # A label with its own separator takes its own count. Never borrow the
     # previous field's value in "Passed: 12 Failures: 0" or across lines.
     plain = re.sub(r"(?:\x1b\[|\x9b)[0-9;:]*m", "", text)
+    # An expected failure is a separate unittest outcome. Ignore that field
+    # only, so an ordinary failure elsewhere in the same summary still counts.
+    plain = re.sub(
+        r"\bexpected[ \t]+failures?\b(?:[ \t]*[:=][ \t]*[0-9]+)?",
+        " ",
+        plain,
+        flags=re.IGNORECASE,
+    )
     return bool(
         re.search(
-            r"\b[1-9][0-9]*[ \t]+(?:failed|failures?|errors?)\b(?![ \t]*[:=])"
+            r"\b[1-9][0-9]*[ \t]+(?:(?:tests?|unexpected)[ \t]+)?"
+            r"(?:failed|failures?|errors?)\b(?![ \t]*[:=])"
             r"|\b(?:failed|failures?|errors?)[ \t]*[:=][ \t]*[1-9][0-9]*\b",
             plain,
             re.IGNORECASE,

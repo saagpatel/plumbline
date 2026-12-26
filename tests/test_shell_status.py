@@ -474,3 +474,28 @@ def test_summary_count_belongs_to_its_own_field(tmp_path, summary, hint):
     assert ("output mentions failures" in prompt) is hint
     assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
     assert raw["steps"][1]["status"] is None
+
+
+@pytest.mark.parametrize(
+    ("summary", "hint"),
+    [
+        ("0% tests passed, 1 tests failed out of 1", True),
+        ("100% tests passed, 0 tests failed out of 1", False),
+        ("1 test failed", True),
+        ("12 tests failed: 0", False),
+        ("OK (expected failures=1)", False),
+        ("OK (skipped=2, expected failures=3)", False),
+        ("FAILED (failures=1, expected failures=1)", True),
+        ("FAILED (expected failures=1, errors=2)", True),
+        ("1 expected failure", False),
+        ("1 test failure", True),
+        ("2 unexpected failures", True),
+        ("Tests: 12 tests failed: 0", False),
+    ],
+)
+def test_runner_summaries_and_expected_failures(tmp_path, summary, hint):
+    raw = _record(tmp_path, "ctest | tail", {"exitCode": 0, "stdout": "PRIVATE_FIXTURE " + summary})
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
+    assert raw["steps"][1]["status"] is None

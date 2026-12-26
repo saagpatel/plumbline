@@ -255,3 +255,56 @@ def test_repeated_error_block_cannot_replace_verified_failure(tmp_path, receipt,
         assert step["status"] == (expected if individual else "error")
         assert step["ended_at"] == (sole if individual else batch)["timestamp"]
         assert "_shell_receipt" not in step
+
+
+@pytest.mark.parametrize("key", ["exitCode", "exit_code"])
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("name", ["Bash", "Shell", "Read"])
+def test_shared_failure_requires_a_flagged_shell(tmp_path, key, flagged, name):
+    _record(tmp_path, "pytest", {key: 7})
+    call, batch = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    call["message"]["content"].append(
+        {"type": "tool_use", "id": "peer", "name": name, "input": {"command": "pwd"}}
+    )
+    reply = batch["message"]["content"][0]
+    batch["message"]["content"].append(
+        {"type": "tool_result", "tool_use_id": "peer", "is_error": flagged}
+    )
+    sole = {
+        **batch,
+        "uuid": "done",
+        "timestamp": "2026-01-01T00:00:09Z",
+        "toolUseResult": {"exitCode": 0},
+        "message": {"content": [reply]},
+    }
+    for _ in range(2):
+        batch["message"]["content"].reverse()
+        raw = _rewrite(tmp_path, [call, batch])
+        first, peer = raw["steps"][1:3]
+        assert first["status"] == ("ok" if flagged and name != "Read" else None)
+        if flagged:
+            assert peer["status"] == "error"
+        elif name != "Read":
+            assert peer["status"] is None
+            assert build_prompt(Trace.from_dict(raw)).count("-> unknown") == 2
+        for group in ([batch, sole], [sole, batch]):
+            step = _rewrite(tmp_path, [call, *group])["steps"][1]
+            assert step["status"] == "ok"
+            assert step["ended_at"] == sole["timestamp"]
+
+
+@pytest.mark.parametrize(
+    ("summary", "hint"),
+    [
+        ("\x1b[31m2 failed\x1b[0m", True),
+        ("\x1b[1;31m1\x1b[0m failure", True),
+        ("2 \x1b[31merrors\x1b[0m", True),
+        ("\x1b[32m0 failed\x1b[0m", False),
+        ("\x1b[32m0\x1b[0m errors", False),
+    ],
+)
+def test_colored_counts(tmp_path, summary, hint):
+    raw = _record(tmp_path, "pytest | tail", {"stdout": "PRIVATE_FIXTURE " + summary})
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt

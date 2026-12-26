@@ -114,8 +114,9 @@ exit is unknown. This deliberately includes quoted operators. The syntax screen 
 detect every wrapper. A direct command's success describes the tool call only.
 A sole foreground result can set `tool.output.failure_hint` even on a direct call.
 The recorder checks for a positive failure or error count in the last 8192 characters
-of each output field, including up to 16 trailing text blocks. The judge sees a
-caution, without raw output or any attribution to an individual test.
+of each output field, including up to 16 trailing text blocks. It ignores ANSI
+color codes in those slices. The judge sees a caution, without raw output or
+any attribution to an individual test.
 
 An explicit background request or a nonblank task ID in a sole receipt sets
 `tool.background`. Shared launch evidence withholds success for that batch without
@@ -123,6 +124,8 @@ labeling siblings as background tasks. It cannot erase a separate, individual
 completion for a foreground command. On acknowledgement of a launch, status
 stays null and the end time stays absent. A later TaskOutput is a separate call, even
 when it reports completion. Task IDs alone cannot establish which launch finished.
+A shared nonzero exit without a flagged shell result leaves candidate calls unknown.
+A separately reported completion for one call can still establish its status.
 When results repeat, an individual interruption or nonzero exit outranks a replayed
 error block. An explicit block error still outranks an apparent success. The first
 receipt at the strongest level supplies the time. Existing traces are unchanged.

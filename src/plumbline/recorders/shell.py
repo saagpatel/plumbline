@@ -35,3 +35,20 @@ def mentions_failure(output: object) -> bool:
     return isinstance(output, str) and bool(
         re.search(r"\b[1-9][0-9]*\s+(?:failed|errors?)\b", output[-8192:], re.IGNORECASE)
     )
+
+
+# Skip quotes, escapes, comments and redirections before testing a bare &.
+# This recognizes top-level shell syntax, not the contents of nested scripts.
+_TOKENS = re.compile(
+    r"""\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*"|(?<!\S)#[^\n]*|&&|&>>?|[<>|;]&|(?P<job>&|(?<!\S)coproc\b)"""
+)
+
+
+def asynchronous(command: object) -> bool:
+    return isinstance(command, str) and any(m.lastgroup == "job" for m in _TOKENS.finditer(command))
+
+
+def failure_hint(*records: Mapping[str, object]) -> bool:
+    return any(
+        mentions_failure(row.get(k)) for row in records for k in ("output", "stdout", "stderr")
+    )

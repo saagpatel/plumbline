@@ -367,3 +367,74 @@ def test_background_pipeline_terminal_hint_stays_private(tmp_path, field):
     assert "PRIVATE_TEXT" not in json.dumps(raw)
     prompt = build_prompt(Trace.from_dict(raw))
     assert "unknown (output mentions failures" in prompt
+
+
+@pytest.mark.parametrize("content", [None, "plain", [], ["odd"]])
+def test_unbound_late_id_still_invalidates_completion(tmp_path, content):
+    extra = {
+        "type": "user",
+        "message": {"content": content},
+        "toolUseResult": {"backgroundTaskId": "task"},
+    }
+    launch = _step(tmp_path, [*_launch(), *_poll(exitCode=0), extra])
+    assert launch["status"] is None
+    assert "ended_at" not in launch
+
+
+@pytest.mark.parametrize(
+    ("command", "asynchronous"),
+    [
+        ("pytest &", True),
+        ("pytest & wait", True),
+        ("pytest &>capture", False),
+        ("pytest && echo done", False),
+        ("echo '&'", False),
+        ('echo "a & b"', False),
+        (r"echo \&", False),
+        ("pytest 2>&1", False),
+        ("pytest |& tail", False),
+        ("pytest # &", False),
+        ("coproc pytest", True),
+    ],
+)
+def test_shell_background_boundary(tmp_path, command, asynchronous):
+    args = {"command": "pytest"}
+    events = (
+        _pair("error", "Bash", args, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("middle", "Bash", {"command": command})
+        + _pair("retry", "Bash", args)
+    )
+    trace = Trace.from_dict(_record(tmp_path, events))
+    assert (
+        bool(trace.steps_of_kind("tool_call")[2].attributes.get("tool.shell.async")) is asynchronous
+    )
+    if asynchronous:
+        assert not infer_decisions(trace)
+
+
+@pytest.mark.parametrize("field", ["stdout", "stderr", "output"])
+def test_hint_can_come_from_correlated_outer_receipt(tmp_path, field):
+    poll = _poll(exitCode=0)
+    poll[1]["toolUseResult"][field] = "SYNTHETIC_TEXT 3 failed"
+    raw = _record(tmp_path, _launch(command="pytest | cat") + poll)
+    assert "SYNTHETIC_TEXT" not in json.dumps(raw)
+    assert "unknown (output mentions failures" in build_prompt(Trace.from_dict(raw))
+
+
+def test_shared_exit_keeps_positions_but_not_status_or_background_end(tmp_path):
+    a, first = _pair("one", "Bash", {"command": "pytest"}, {"exitCode": 7})
+    b, second = _pair("two", "Bash", {"command": "make"})
+    c, other = _pair("three", "Bash", {"command": "pytest", "run_in_background": True})
+    for row in (second, other):
+        first["message"]["content"] += row["message"]["content"]
+    events = [a, b, c, first]
+    raw = _record(tmp_path, events)
+    calls = [s for s in raw["steps"] if s["kind"] == "tool_call"]
+    assert all(call["status"] is None for call in calls)
+    for i, call in enumerate(calls[:2]):
+        assert call["ended_at"] == events[-1]["timestamp"]
+        assert call["attributes"]["tool.result_index"] == 3
+        assert call["attributes"]["tool.result_block"] == i
+    assert "ended_at" not in calls[-1]
+    assert "tool.result_index" not in calls[-1]["attributes"]

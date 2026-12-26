@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from plumbline.recorders.background import Background
-from plumbline.recorders.shell import direct, is_shell, mentions_failure
+from plumbline.recorders.shell import asynchronous, direct, failure_hint, is_shell
 from plumbline.scrub import scrub_obj
 
 PLUMBLINE_VERSION = "0.1.0"
@@ -237,6 +237,8 @@ def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_i
             "tool.result.kind": _RESULT_KIND.get(name, "other"),
         }
         kind = "tool_call"
+    if is_shell(attrs) and asynchronous(inp.get("command")):
+        attrs["tool.shell.async"] = True
     step = _base_step(block_id, kind, ev, sub_id, ts)
     step["status"] = None
     step["attributes"] = attrs
@@ -308,7 +310,7 @@ class _Calls:
         ctx = self.scope[idx]
         content = _as_dict(ev.get("message")).get("content")
         if not isinstance(content, list):
-            return
+            content = []
         results = [
             (n, _as_dict(b))
             for n, b in enumerate(content)
@@ -345,21 +347,20 @@ class _Calls:
         ):
             self.background.unassigned(ctx, shared)
         for position, block, step in pairs:
-            if step is not None:
-                if ambiguous and not block.get("is_error"):
-                    continue
+            if step is None:
+                continue
+            attrs = step["attributes"]
+            if is_shell(attrs) or attrs.get("gen_ai.tool.name") == "TaskOutput":
+                attrs["tool.result_index"] = idx
+                attrs["tool.result_block"] = position
+            if ambiguous and not block.get("is_error"):
+                # The receipt has an attributable time even if its exit is shared.
+                step["ended_at"] = ev.get("timestamp")
+            else:
                 if len(results) > 1 and shared_exit and not block.get("is_error"):
-                    # Preserve explicit sibling statuses but don't infer a verified
-                    # repair from a batch with no per-command exit association.
-                    step["attributes"]["tool.shared_failure"] = True
-                if (
-                    is_shell(step["attributes"])
-                    or step["attributes"].get("gen_ai.tool.name") == "TaskOutput"
-                ):
-                    step["attributes"]["tool.result_index"] = idx
-                    step["attributes"]["tool.result_block"] = position
+                    attrs["tool.shared_failure"] = True
                 _merge_result(step, block, ev, sole_result=len(results) == 1)
-                _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)
+            _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)
 
 
 def _failed_exit(result: JsonObj) -> bool:
@@ -407,18 +408,15 @@ def _observe_shell(
     result = shared if sole_result else {}
     if is_shell(attrs) and (args.get("run_in_background") or shared.get("backgroundTaskId")):
         attrs["tool.background"] = True
-    if step["status"] != "ok":
-        return
-    if is_shell(attrs):
-        if attrs.get("tool.background"):
-            background.launch(scope, step, result)
-        elif not direct(args.get("command")):
-            # An aggregate shell success cannot certify the individual stages.
+    if attrs.get("tool.background") and step["status"] in ("ok", None):
+        background.launch(scope, step, result)
+    elif step["status"] == "ok":
+        if is_shell(attrs) and not direct(args.get("command")):
             step["status"] = None
-            if any(mentions_failure(result.get(k)) for k in ("stdout", "stderr", "output")):
+            if failure_hint(result):
                 attrs["tool.output.failure_hint"] = True
-    elif attrs.get("gen_ai.tool.name") == "TaskOutput":
-        background.poll(scope, step, result)
+        elif attrs.get("gen_ai.tool.name") == "TaskOutput":
+            background.poll(scope, step, result)
 
 
 def _blocking_identities(events: list[JsonObj]) -> list[tuple[str, str] | None]:

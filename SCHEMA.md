@@ -142,7 +142,10 @@ show them as unknown (`tool.shared_failure`).
 
 The scorer's launch-order repair heuristic excludes background commands
 and task polls. A background call to the same tool ends the candidate
-sequence. Recording never changes a previously saved trace.
+sequence. The recorder also marks a top-level shell background operator
+(`tool.shell.async`) for this boundary. A standalone ampersand differs
+from a quoted literal, a redirection or a logical AND. The recorded end
+of the parent shell does not establish completion of a detached job. Recording never changes a previously saved trace.
 
 ## OTel overlay mapping (appendix)
 

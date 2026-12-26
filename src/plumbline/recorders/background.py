@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from plumbline.recorders.shell import direct, mentions_failure
+from plumbline.recorders.shell import direct, failure_hint
 
 Obj = dict[str, Any]
 
@@ -47,7 +47,7 @@ class Background:
     def __init__(self) -> None:
         self.launches: dict[tuple[int, str], Obj | None] = {}
         self.polls: dict[tuple[int, str], str] = {}
-        self.terminal: dict[tuple[int, str], tuple[Obj, Obj, str]] = {}
+        self.terminal: dict[tuple[int, str], tuple[Obj, bool, str]] = {}
 
     def request(self, scope: int, call_id: str, args: Obj) -> None:
         task_id = _matching_id(args, "task_id", "taskId")
@@ -90,11 +90,11 @@ class Background:
         outcome = _terminal(task)
         if launch is None or outcome is None:
             return
-        self.terminal.setdefault(key, (step, task, outcome))
+        self.terminal.setdefault(key, (step, failure_hint(result, task), outcome))
 
     def settle(self) -> None:
         """Only commit a poll after later acknowledgements can no longer collide."""
-        for key, (step, task, outcome) in self.terminal.items():
+        for key, (step, hint, outcome) in self.terminal.items():
             launch = self.launches.get(key)
             if launch is None:
                 continue
@@ -102,7 +102,7 @@ class Background:
             command = attrs["tool.arguments"].get("command")
             if outcome == "ok" and not direct(command):
                 launch["status"] = None
-                if any(mentions_failure(task.get(k)) for k in ("output", "stdout", "stderr")):
+                if hint:
                     attrs["tool.output.failure_hint"] = True
             else:
                 launch["status"] = outcome

@@ -104,6 +104,7 @@ def _asynchronous(step: Step) -> bool:
     return bool(
         _tool_name(step) == "TaskOutput"
         or step.attributes.get("tool.background")
+        or step.attributes.get("tool.shell.async")
         or (isinstance(args, dict) and args.get("run_in_background"))
     )
 

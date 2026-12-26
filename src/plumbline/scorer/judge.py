@@ -118,6 +118,7 @@ def build_prompt(trace: Trace) -> str:
     path_text = (
         "\n".join(
             f"{i}. {node.name}({_short_args(node.args)}) -> {node.status or 'unknown'}"
+            + (" (output mentions failures, attribution unknown)" if node.failure_hint else "")
             for i, node in enumerate(path, start=1)
         )
         or "(no tool or agent actions)"

@@ -81,6 +81,7 @@ class PathNode:
     args: Mapping[str, Any]
     status: str | None
     subagent_id: str | None
+    failure_hint: bool = False
 
 
 def _plan(raw: Mapping[str, Any] | None) -> Plan | None:
@@ -110,6 +111,12 @@ def _run(raw: Mapping[str, Any]) -> Run:
 
 
 def _step(raw: Mapping[str, Any]) -> Step:
+    attrs = raw.get("attributes") or {}
+    # A per-block success flag cannot establish verification in a failed
+    # batch without an attributable exit. Preserve the raw record as supplied.
+    outcome = raw.get("status")
+    if outcome == "ok" and attrs.get("tool.shared_failure") is True:
+        outcome = None
     return Step(
         step_id=raw["step_id"],
         kind=raw["kind"],
@@ -117,8 +124,8 @@ def _step(raw: Mapping[str, Any]) -> Step:
         subagent_id=raw.get("subagent_id"),
         parent_step_id=raw.get("parent_step_id"),
         caused_by=raw.get("caused_by"),
-        status=raw.get("status"),
-        attributes=raw.get("attributes") or {},
+        status=outcome,
+        attributes=attrs,
         attribution=raw.get("attribution"),
     )
 
@@ -137,6 +144,7 @@ def _path_node(step: Step) -> PathNode:
         args=args,
         status=step.status,
         subagent_id=step.subagent_id,
+        failure_hint=step.attributes.get("tool.output.failure_hint") is True,
     )
 
 

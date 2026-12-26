@@ -273,6 +273,7 @@ class _Calls:
         command = args.get("command")
         if is_shell(attrs) and isinstance(command, str):
             # Preserve equality without storing new copies of command text or paths.
+            attrs["tool.command.direct"] = direct(command)
             identity = (command, str(ev.get("cwd", "")), str(args.get("cwd", "")))
             attrs["tool.command.group"] = self.commands.setdefault(identity, len(self.commands))
         if attrs.get("gen_ai.tool.name") == "TaskOutput":
@@ -282,13 +283,30 @@ class _Calls:
         ctx = self.context(ev)
         results = [b for b in _content(ev) if b.get("type") == "tool_result"]
         shared = _as_dict(ev.get("toolUseResult"))
+        # Per-block error flags identify a failed Bash in an ordinary batch.
+        # A failed edit, unmatched ID or duplicate block cannot explain a shell exit.
+        ids = [b.get("tool_use_id", "") for b in results]
+        flagged = [
+            call
+            for b, uid in zip(results, ids, strict=True)
+            if b.get("is_error") is True
+            and (call := self.pending.get((ctx, uid)))
+            and is_shell(call["attributes"])
+        ]
+        unique_failure = len(flagged) == 1 and len(ids) == len(set(ids))
+        shared_exit = _nonzero_integer_exit(shared.get("exitCode"))
         ambiguous = len(results) > 1 and (
-            shared.get("interrupted")
-            or (
-                _nonzero_integer_exit(shared.get("exitCode"))
-                and not any(b.get("is_error") for b in results)
-            )
+            shared.get("interrupted") or (shared_exit and not unique_failure)
         )
+        owner = self.pending.get((ctx, ids[0])) if len(ids) == 1 else None
+        if shared.get("backgroundTaskId") and (
+            not owner
+            or not is_shell(owner["attributes"])
+            or results[0].get("is_error")
+            or shared.get("interrupted")
+            or shared_exit
+        ):
+            self.background.unassigned(ctx, shared)
         for block in results:
             key = (ctx, block.get("tool_use_id", ""))
             step = self.pending.get(key)
@@ -296,6 +314,10 @@ class _Calls:
                 self.pending[key] = None
                 if ambiguous and not block.get("is_error"):
                     continue
+                if len(results) > 1 and shared_exit and not block.get("is_error"):
+                    # Preserve explicit sibling statuses but don't infer a verified
+                    # repair from a batch with no per-command exit association.
+                    step["attributes"]["tool.shared_failure"] = True
                 step["attributes"]["tool.result_index"] = idx
                 _merge_result(step, block, ev, sole_result=len(results) == 1)
                 _observe_shell(self.background, ctx, step, ev, sole_result=len(results) == 1)

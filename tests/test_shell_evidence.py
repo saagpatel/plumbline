@@ -131,6 +131,9 @@ def test_refused_launch_and_automatic_backgrounding(tmp_path):
 @pytest.mark.parametrize(
     "command",
     [
+        "( ! pytest )",
+        "coproc pytest",
+        "bash -c '! pytest'",
         "cat <(pytest)",
         "tee >(pytest)",
         "pytest | tail",
@@ -160,6 +163,9 @@ def test_background_pipeline_also_needs_stage_evidence(tmp_path):
     ("first", "last", "credit"),
     [
         ("pytest", "git status", False),
+        ("( ! pytest )", "( ! pytest )", False),
+        ("coproc pytest", "coproc pytest", False),
+        ('go test -run "A|B" /home/example/pkg', 'go test -run "A|B" /home/example/pkg', True),
         ("pytest | tail", "pytest | tail", False),
         ("pytest -k 'a|b'", "pytest -k 'a|b'", True),
         ('go test -run "TestA|TestB$" ./...', 'go test -run "TestA|TestB$" ./...', True),
@@ -324,4 +330,76 @@ def test_process_substitution_tells_the_judge_only_a_failure_hint(tmp_path):
     )
     trace = Trace.from_dict(_record(tmp_path, events))
     assert "output mentions failures" in build_prompt(trace)
+    assert not infer_decisions(trace)
+
+
+def test_failed_edit_cannot_own_shared_shell_exit(tmp_path):
+    args = {"command": "pytest"}
+    events = _pair("error", "Bash", args, error=True) + _pair("edit", "Edit", {})
+    retry = _pair("retry", "Bash", args, {"exitCode": 7})
+    unrelated = _pair("another", "Edit", {}, error=True)
+    retry[1]["message"]["content"] += unrelated[1]["message"]["content"]
+    trace = Trace.from_dict(_record(tmp_path, events + unrelated[:1] + retry))
+    assert {s.step_id: s.status for s in trace.steps_of_kind("tool_call")} == {
+        "error": "error",
+        "edit": "ok",
+        "another": "error",
+        "retry": None,
+    }
+    assert not infer_decisions(trace)
+
+
+@pytest.mark.parametrize("shape", ["batch", "unmatched", "failed"])
+def test_ambiguous_duplicate_acknowledgement_invalidates_old_id(tmp_path, shape):
+    second = _launch("other")
+    read = _pair("read", "Read", {})
+    if shape == "batch":
+        second[1]["message"]["content"] += read[1]["message"]["content"]
+        second = read[:1] + second
+    if shape == "unmatched":
+        second = second[1:]
+    if shape == "failed":
+        second[1]["message"]["content"][0]["is_error"] = True
+    trace = Trace.from_dict(_record(tmp_path, _launch() + second + _poll(exitCode=0)))
+    calls = {s.step_id: s.status for s in trace.steps_of_kind("tool_call")}
+    assert calls["launch"] is None
+    assert calls.get("other") == ("error" if shape == "failed" else None)
+
+
+def test_recovery_preceding_edit_does_not_credit_edit(tmp_path):
+    args = {"command": "pytest"}
+    events = (
+        _pair("error", "Bash", args, error=True)
+        + _pair("pass", "Bash", args)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Bash", args)
+    )
+    assert not infer_decisions(Trace.from_dict(_record(tmp_path, events)))
+
+
+@pytest.mark.parametrize("field", ["command", "cwd"])
+def test_redacted_legacy_identity_is_insufficient(tmp_path, field):
+    first = {"command": "pytest", field: "pytest -k " + "a" * 40}
+    second = {"command": "pytest", field: "pytest -k " + "b" * 40}
+    events = (
+        _pair("error", "Bash", first, error=True)
+        + _pair("edit", "Edit", {})
+        + _pair("retry", "Bash", second)
+    )
+    trace = _record(tmp_path, events)
+    for step in trace["steps"]:
+        for key in ("tool.command.group", "tool.command.direct"):
+            step["attributes"].pop(key, None)
+    assert "<hex>" in json.dumps(trace)
+    assert not infer_decisions(Trace.from_dict(trace))
+
+
+def test_flagged_shell_sibling_does_not_prove_repair(tmp_path):
+    args = {"command": "pytest"}
+    events = _pair("error", "Bash", args, error=True) + _pair("edit", "Edit", {})
+    retry = _pair("retry", "Bash", args, {"exitCode": 7})
+    other = _pair("other", "Bash", {"command": "make"}, error=True)
+    retry[1]["message"]["content"] += other[1]["message"]["content"]
+    trace = Trace.from_dict(_record(tmp_path, events + other[:1] + retry))
+    assert trace.steps_of_kind("tool_call")[-1].attributes["tool.shared_failure"] is True
     assert not infer_decisions(trace)

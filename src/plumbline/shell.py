@@ -18,7 +18,7 @@ def direct(command: object) -> bool:
     if not isinstance(command, str) or not command.strip() or "\n" in command:
         return False
     return bool(_FILTER.fullmatch(command.strip())) or not re.search(
-        r"[|;&\x60]|[<>$]\(|^\s*!", command
+        r"[|;&!(){}\x60]|\b(?:eval|coproc)\b", command
     )
 
 

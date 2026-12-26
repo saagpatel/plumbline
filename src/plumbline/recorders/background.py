@@ -53,6 +53,12 @@ class Background:
         if task_id and self.launches.get((scope, task_id)) is not None:
             self.polls[(scope, call_id)] = task_id
 
+    def unassigned(self, scope: int, result: Obj) -> None:
+        """An unbound acknowledgement can collide with a past or future launch."""
+        task_id = _matching_id(result, "backgroundTaskId")
+        if task_id:
+            self.launches[(scope, task_id)] = None
+
     def launch(self, scope: int, step: Obj, result: Obj) -> None:
         step["attributes"]["tool.background"] = True
         step["status"] = None

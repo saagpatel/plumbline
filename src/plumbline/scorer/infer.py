@@ -108,11 +108,21 @@ def _same_operation(first: Step, retry: Step) -> bool:
     ):
         return False
     command = _args(first).get("command")
-    return (
-        direct(command)
-        and command == _args(retry).get("command")
-        and _args(first).get("cwd") == _args(retry).get("cwd")
-        and first.attributes.get("tool.command.group") == retry.attributes.get("tool.command.group")
+    cwd = _args(first).get("cwd")
+    if command != _args(retry).get("command") or cwd != _args(retry).get("cwd"):
+        return False
+    group = first.attributes.get("tool.command.group")
+    if group != retry.attributes.get("tool.command.group"):
+        return False
+    if type(group) is int:
+        return all(s.attributes.get("tool.command.direct") is True for s in (first, retry))
+    # Older traces have only display text. Known scrub substitutions collapse
+    # distinct selectors and home directories onto the same visible operation.
+    return direct(command) and not any(
+        marker in text
+        for text in (command, cwd)
+        if isinstance(text, str)
+        for marker in ("<email>", "<token>", "<hex>", "~")
     )
 
 
@@ -152,15 +162,24 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
             if later.attributes.get("tool.context") != errored.attributes.get("tool.context"):
                 continue
             if _tool_name(later) in _EDIT_TOOLS:
-                if later.status == "ok" and _finished_before(errored, later):
+                if (
+                    later.status == "ok"
+                    and not later.attributes.get("tool.shared_failure")
+                    and _finished_before(errored, later)
+                ):
                     edits.append(later)
             elif (
                 _tool_name(later) == tool
                 and later.status == "ok"
                 and _same_operation(errored, later)
-                and later.step_id not in claimed
-                and any(_finished_before(edit, later) for edit in edits)
             ):
+                # A matching pass ends this episode, even if it preceded the edit.
+                if (
+                    later.step_id in claimed
+                    or later.attributes.get("tool.shared_failure")
+                    or not any(_finished_before(edit, later) for edit in edits)
+                ):
+                    break
                 claimed.add(later.step_id)
                 out.append(
                     _decision(

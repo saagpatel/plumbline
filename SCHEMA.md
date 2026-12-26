@@ -134,7 +134,12 @@ scrubbing. These ordinals reveal equality within a trace without storing extra c
 text or paths. The scorer requires a successful intervening edit and the same direct,
 foreground shell command before inferring a repair. Call and result event indices (`tool.call_index` and
 `tool.result_index`) preserve receipt order even if timestamps tie or are absent. Older traces without these attributes use visible command
-text, agent context and step order. This inference cannot certify a test count.
+text, agent context and step order. A visible scrub marker without a group cannot
+establish identity. New traces retain the pre-scrub syntax classification in
+`tool.command.direct`. The first matching pass ends the episode even without an edit.
+A failed edit cannot own a shared shell exit. Even when a uniquely flagged failed
+shell explains a batch failure, sibling results (`tool.shared_failure`) cannot
+establish a verified repair. This inference cannot certify a test count.
 
 ## OTel overlay mapping (appendix)
 

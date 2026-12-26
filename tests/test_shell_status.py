@@ -499,3 +499,27 @@ def test_runner_summaries_and_expected_failures(tmp_path, summary, hint):
     assert ("output mentions failures" in prompt) is hint
     assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
     assert raw["steps"][1]["status"] is None
+
+
+@pytest.mark.parametrize(
+    ("prefix", "tail", "hint"),
+    [
+        ("OK (expected ", "failures=1)\n", False),
+        ("OK (expected ", "failures=1)\n3 failed\n", True),
+        ("OK (exp", "ected failures=1)", False),
+        ("OK (expected ", "failures=1)", False),
+        ("OK (expected ", "failures=1)\r\n0 failures\n", False),
+        ("OK (expected ", "failures=1, errors=2)", True),
+        ("prior output\n", "failures=1\n", True),
+        ("prior output\r", "1 failed\r", True),
+        ("", "failures=1\n", True),
+    ],
+)
+def test_cut_failure_fields(tmp_path, prefix, tail, hint):
+    output = prefix + tail.ljust(8192, ".")
+    raw = _record(tmp_path, "pytest | tail", {"stdout": output, "exitCode": 0})
+    step = raw["steps"][1]
+    assert step["status"] is None
+    assert bool(step["attributes"].get("tool.output.failure_hint")) is hint
+    assert ("output mentions failures" in build_prompt(Trace.from_dict(raw))) is hint
+    assert output not in json.dumps(raw)

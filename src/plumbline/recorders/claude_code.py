@@ -300,7 +300,23 @@ def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
         )
     else:
         outputs.append(content)
-    return any(isinstance(output, str) and _mentions_failure(output[-8192:]) for output in outputs)
+    return any(
+        isinstance(output, str) and _mentions_failure(_summary_tail(output)) for output in outputs
+    )
+
+
+def _summary_tail(output: str) -> str:
+    """Keep bounded evidence without mistaking a torn label for a new field."""
+    start = max(0, len(output) - 8192)
+    tail = output[start:]
+    if not start or output[start - 1] in "\r\n":
+        return tail
+    # The start of this line may have qualified a count as "expected".
+    if newline := re.search(r"[\r\n]", tail):
+        return tail[newline.end() :]
+    # A single long line may still have separate fields or a trailing count.
+    boundary = re.search(r"[,;|]|[ \t](?=[0-9])", tail)
+    return tail[boundary.end() :] if boundary else ""
 
 
 def _mentions_failure(text: str) -> bool:

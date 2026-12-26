@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from enum import IntEnum
 from pathlib import Path
 from typing import Any
 
@@ -133,8 +134,15 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
                         tool_steps[block["id"]] = step
         elif etype == "user":
             results = [block for block in _content(ev) if block.get("type") == "tool_result"]
+            unassigned_exit = _unassigned_exit(tool_steps, results, ev)
             for block in results:
-                _merge_result(tool_steps, block, ev, sole_result=len(results) == 1)
+                _merge_result(
+                    tool_steps,
+                    block,
+                    ev,
+                    sole_result=len(results) == 1,
+                    unassigned_exit=unassigned_exit,
+                )
         elif etype == "system":
             if step := _system_step(ev, sub_id, ts, idx, blockers[idx]):
                 steps.append(step)
@@ -145,6 +153,9 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
 
     if infer_text_decisions:
         steps.extend(_text_decision_steps(events))
+
+    for step in steps:
+        step.pop("_shell_receipt", None)
 
     # Stable sort: equal timestamps keep insertion (≈ event) order.
     steps.sort(key=lambda s: s["started_at"])
@@ -225,6 +236,8 @@ def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_i
             "tool.arguments": inp,
             "tool.result.kind": _RESULT_KIND.get(name, "other"),
         }
+        if name in ("Bash", "Shell") and _as_dict(inp).get("run_in_background"):
+            attrs["tool.background"] = True
         kind = "tool_call"
     step = _base_step(block_id, kind, ev, sub_id, ts)
     step["status"] = None
@@ -244,12 +257,27 @@ def _failed_exit(result: JsonObj) -> bool:
     return any(_nonzero_integer_exit(result.get(k)) for k in ("exitCode", "exit_code"))
 
 
+def _unassigned_exit(tool_steps: dict[str, JsonObj], results: list[JsonObj], ev: JsonObj) -> bool:
+    """An unrelated tool error cannot account for a shared shell exit."""
+    if len(results) <= 1 or not _failed_exit(_as_dict(ev.get("toolUseResult"))):
+        return False
+    for block in results:
+        step = tool_steps.get(block.get("tool_use_id", ""))
+        if (
+            step
+            and block.get("is_error")
+            and step["attributes"].get("gen_ai.tool.name") in ("Bash", "Shell")
+        ):
+            return False
+    return True
+
+
 def _masked_exit(command: object) -> bool:
     """Conservative syntax screen, including quoted operators, not a shell parser."""
     return (
         not isinstance(command, str)
         or not command.strip()
-        or bool(re.search(r"[|;&<>\n\r!\\\x60$(){}]|^\s*(?:time|coproc)\b", command))
+        or bool(re.search(r"[|;&<>\n\r!\\\x60$(){}]|^\s*(?:time|coproc)(?:\s|$)", command))
         or bool(
             re.match(
                 r"\s*(?:(?:[A-Za-z_]\w*=\S*|command|builtin|--|-p)\s+)*"
@@ -260,23 +288,102 @@ def _masked_exit(command: object) -> bool:
     )
 
 
+def _launch_receipt(result: JsonObj) -> bool:
+    task_id = result.get("backgroundTaskId")
+    return isinstance(task_id, str) and bool(task_id.strip())
+
+
+class _Receipt(IntEnum):
+    """Precedence for duplicate results on one shell step, never exported."""
+
+    BATCH = 0
+    BARE = 1
+    UNCERTAIN_BATCH = 2
+    FOREGROUND = 3
+    LAUNCH = 4
+    BATCH_ERROR = 5
+    INDIVIDUAL_ERROR = 6
+    NONZERO_EXIT = 7
+    INTERRUPTED = 8
+
+
+def _affirmative_exit(result: JsonObj) -> bool:
+    return any(
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
+        for value in (result.get("exitCode"), result.get("exit_code"))
+    )
+
+
+def _evidence(
+    block: JsonObj, result: JsonObj, *, sole_result: bool, background: bool, unassigned_exit: bool
+) -> _Receipt:
+    if sole_result and result.get("interrupted"):
+        return _Receipt.INTERRUPTED
+    if sole_result and _failed_exit(result):
+        return _Receipt.NONZERO_EXIT
+    if block.get("is_error"):
+        return _Receipt.INDIVIDUAL_ERROR if sole_result else _Receipt.BATCH_ERROR
+    if background:
+        return _Receipt.LAUNCH
+    if sole_result:
+        return _Receipt.FOREGROUND if _affirmative_exit(result) else _Receipt.BARE
+    uncertain = unassigned_exit or _launch_receipt(result) or result.get("interrupted")
+    return _Receipt.UNCERTAIN_BATCH if uncertain else _Receipt.BATCH
+
+
+def _record_shell(
+    step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bool, unassigned_exit: bool
+) -> None:
+    attrs = step["attributes"]
+    result = _as_dict(ev.get("toolUseResult"))
+    if sole_result and _launch_receipt(result):
+        attrs["tool.background"] = True
+    background = bool(attrs.get("tool.background"))
+
+    evidence = _evidence(
+        block,
+        result,
+        sole_result=sole_result,
+        background=background,
+        unassigned_exit=unassigned_exit,
+    )
+    # Keep the first observation of the strongest evidence, including its timestamp.
+    if evidence <= step.get("_shell_receipt", -1):
+        return
+    step["_shell_receipt"] = evidence
+    if evidence == _Receipt.INTERRUPTED:
+        step["status"] = "interrupted"
+    elif evidence >= _Receipt.BATCH_ERROR:
+        step["status"] = "error"
+    elif evidence in (_Receipt.LAUNCH, _Receipt.UNCERTAIN_BATCH):
+        step["status"] = None
+        step.pop("ended_at", None)
+        return
+    else:
+        args = _as_dict(attrs.get("tool.arguments"))
+        step["status"] = None if _masked_exit(args.get("command")) else "ok"
+    step["ended_at"] = ev.get("timestamp")
+
+
 def _merge_result(
-    tool_steps: dict[str, JsonObj], block: JsonObj, ev: JsonObj, *, sole_result: bool = True
+    tool_steps: dict[str, JsonObj],
+    block: JsonObj,
+    ev: JsonObj,
+    *,
+    sole_result: bool,
+    unassigned_exit: bool,
 ) -> None:
     step = tool_steps.get(block.get("tool_use_id", ""))
     if step is None:
         return
     result = _as_dict(ev.get("toolUseResult"))
-    attrs = step["attributes"]
-    shell = attrs.get("gen_ai.tool.name") in ("Bash", "Shell")
+    if step["attributes"].get("gen_ai.tool.name") in ("Bash", "Shell"):
+        _record_shell(step, block, ev, sole_result=sole_result, unassigned_exit=unassigned_exit)
+        return
     if result.get("interrupted"):
         step["status"] = "interrupted"
-    elif block.get("is_error") or (sole_result and shell and _failed_exit(result)):
-        step["status"] = "error"
-    elif shell and _masked_exit(_as_dict(attrs.get("tool.arguments")).get("command")):
-        step["status"] = None
     else:
-        step["status"] = "ok"
+        step["status"] = "error" if block.get("is_error") else "ok"
     step["ended_at"] = ev.get("timestamp")
     if step["kind"] == "agent" and result.get("agentId"):
         step["attributes"]["agent.spawns_subagent_id"] = result["agentId"]

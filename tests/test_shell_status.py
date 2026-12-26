@@ -224,3 +224,34 @@ def test_only_hint_reaches_prompt(tmp_path, command, expected, source):
     prompt = build_prompt(Trace.from_dict(trace))
     assert "output mentions failures, attribution unknown" in prompt
     assert "PRIVATE_FIXTURE" not in json.dumps(trace) + prompt
+
+
+@pytest.mark.parametrize(
+    ("receipt", "expected"),
+    [
+        ({"interrupted": True}, "interrupted"),
+        ({"exitCode": 7}, "error"),
+        ({"exit_code": 2}, "error"),
+        ({"exitCode": 0}, "ok"),
+    ],
+)
+def test_repeated_error_block_cannot_replace_verified_failure(tmp_path, receipt, expected):
+    _record(tmp_path, "pytest", receipt)
+    call, sole = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    reply = {**sole["message"]["content"][0], "is_error": True}
+    sibling = {"type": "tool_result", "tool_use_id": "another"}
+    batch = {
+        **sole,
+        "uuid": "batch",
+        "timestamp": "2026-01-01T00:00:08Z",
+        "message": {"content": [sibling, reply]},
+        "toolUseResult": {},
+    }
+    if expected != "ok":
+        sole["message"]["content"] = [reply]
+    for group in ([batch], [sole, batch], [batch, sole]):
+        step = _rewrite(tmp_path, [call, *group])["steps"][1]
+        individual = expected != "ok" and len(group) > 1
+        assert step["status"] == (expected if individual else "error")
+        assert step["ended_at"] == (sole if individual else batch)["timestamp"]
+        assert "_shell_receipt" not in step

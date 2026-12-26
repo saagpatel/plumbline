@@ -123,7 +123,9 @@ labeling siblings as background tasks. It cannot erase a separate, individual
 completion for a foreground command. On acknowledgement of a launch, status
 stays null and the end time stays absent. A later TaskOutput is a separate call, even
 when it reports completion. Task IDs alone cannot establish which launch finished.
-Explicit errors and interruptions still apply. Existing traces are unchanged.
+When results repeat, an individual interruption or nonzero exit outranks a replayed
+error block. An explicit block error still outranks an apparent success. The first
+receipt at the strongest level supplies the time. Existing traces are unchanged.
 
 ## OTel overlay mapping (appendix)
 

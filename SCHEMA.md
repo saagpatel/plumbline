@@ -113,6 +113,22 @@ syntax has null status. The foreground shell can have an end time even if a test
 exit is unknown. This deliberately includes quoted operators. The syntax screen cannot
 detect every wrapper. A direct command's success describes the tool call only.
 
+Boolean `run_in_background: true` or a nonblank task ID in a sole receipt sets
+`tool.background`. The recorder retains distinct IDs from sole receipts in observation
+order in `tool.background_task_ids`, subject to normal scrubbing. These observations
+do not link steps. Shared launch evidence withholds success for that batch without
+labeling siblings as background tasks. It cannot erase a separate, individual
+completion for a foreground command. On acknowledgement of a launch, status
+stays null and the end time stays absent. A later TaskOutput is a separate call, even
+when it reports completion. Task IDs alone cannot establish which launch finished.
+A shared nonzero exit without a flagged shell result leaves candidate calls unknown.
+A separate numeric zero exit for one foreground call can still establish its status.
+A bare success acknowledgement suffices for an uncontested direct call, but it
+cannot resolve a shared failure, launch or interruption.
+When results repeat, an individual interruption or nonzero exit outranks a replayed
+error block. An explicit block error still outranks an apparent success. The first
+receipt at the strongest level supplies the time. Existing traces are unchanged.
+
 ## OTel overlay mapping (appendix)
 
 Plumbline is designed to round-trip with OTLP. The intent is that a Plumbline trace can be emitted as a

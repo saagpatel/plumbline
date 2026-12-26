@@ -53,15 +53,243 @@ def test_masked_exit_never_means_test_success(tmp_path, command, name):
         ({"interrupted": True}, "interrupted"),
     ],
 )
-def test_known_negative_is_preserved(tmp_path, result, expected):
-    assert _record(tmp_path, "pytest | tail", result)["steps"][1]["status"] == expected
+@pytest.mark.parametrize("name", ["Bash", "Shell"])
+def test_known_negative_is_preserved(tmp_path, result, expected, name):
+    assert _record(tmp_path, "pytest | tail", result, name=name)["steps"][1]["status"] == expected
 
 
-@pytest.mark.parametrize("command", ["pytest -q", "go test ./...", "rg coproc README.md"])
+@pytest.mark.parametrize(
+    ("background", "receipt"), [(True, {}), (False, {"backgroundTaskId": "task"})]
+)
+def test_launch_is_open_even_if_a_poll_succeeds(tmp_path, background, receipt):
+    poll = {"type": "tool_use", "id": "poll", "name": "TaskOutput", "input": {"task_id": "task"}}
+    reply = {"type": "tool_result", "tool_use_id": "poll", "is_error": False}
+    extra = [
+        {"type": "assistant", "message": {"content": [poll]}},
+        {
+            "type": "user",
+            "message": {"content": [reply]},
+            "toolUseResult": {"task": {"id": "task", "status": "completed", "exitCode": 0}},
+        },
+    ]
+    raw = _record(tmp_path, "pytest", receipt, run_in_background=background, extra=extra)
+    launch, done = [s for s in raw["steps"] if s["kind"] == "tool_call"]
+    assert launch["status"] is None
+    assert "ended_at" not in launch
+    assert launch["attributes"].get("tool.background_task_ids", []) == (["task"] if receipt else [])
+    assert done["status"] == "ok"
+    assert "-> unknown" in build_prompt(Trace.from_dict(raw))
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["pytest -q", "go test ./...", "rg coproc README.md", "time-tracker --version", "coproc-stats"],
+)
 def test_direct_calls_keep_their_success(tmp_path, command):
     step = _record(tmp_path, command, {"exitCode": 0})["steps"][1]
     assert step["status"] == "ok"
     assert step["ended_at"]
+
+
+@pytest.mark.parametrize("receipt", [{"backgroundTaskId": "task"}, {"exitCode": 2}])
+def test_duplicate_ack_does_not_turn_launch_or_error_into_success(tmp_path, receipt):
+    reply = {"type": "tool_result", "tool_use_id": "check", "is_error": False}
+    extra = [{"type": "user", "message": {"content": [reply]}}]
+    raw = _record(tmp_path, "pytest", receipt, extra=extra)
+    step = raw["steps"][1]
+    if "exitCode" in receipt:
+        assert step["status"] == "error"
+    else:
+        assert step["status"] is None
+        assert "ended_at" not in step
+
+
+def test_shared_launch_id_with_failed_sibling_does_not_credit_shell(tmp_path):
+    _record(tmp_path, "pytest", {"backgroundTaskId": "task"})
+    path = tmp_path / "test.jsonl"
+    rows = list(map(json.loads, path.read_text().splitlines()))
+    rows[-1]["message"]["content"].append(
+        {"type": "tool_result", "tool_use_id": "poll", "is_error": True}
+    )
+    path.write_text("\n".join(map(json.dumps, rows)))
+    step = record_session(path)["steps"][1]
+    assert step["status"] is None
+    assert "ended_at" not in step
+
+
+def _rewrite(tmp_path, rows):
+    path = tmp_path / "changed.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    return record_session(path)
+
+
+@pytest.mark.parametrize("shared", [{"backgroundTaskId": "task"}, {"interrupted": True}])
+@pytest.mark.parametrize(("command", "expected"), [("pwd", "ok"), ("pytest | tail", None)])
+def test_only_individual_launch_evidence_persists(tmp_path, shared, command, expected):
+    _record(tmp_path, "pytest", {"backgroundTaskId": "task"}, run_in_background=True)
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    rows[1]["toolUseResult"] = shared
+    other = {"type": "tool_use", "name": "Bash", "id": "other", "input": {"command": command}}
+    reply = {"type": "tool_result", "tool_use_id": "other", "is_error": False}
+    rows[0]["message"]["content"].append(other)
+    rows[1]["message"]["content"].append(reply)
+    first, second = _rewrite(tmp_path, rows)["steps"][1:3]
+    assert first["attributes"]["tool.background"]
+    assert "tool.background_task_ids" not in first["attributes"]
+    assert "tool.background_task_ids" not in second["attributes"]
+    assert "tool.background" not in second["attributes"]
+    assert second["status"] is None
+    assert "ended_at" not in second
+    rows.append(
+        {
+            **rows[1],
+            "uuid": "later",
+            "timestamp": "2026-01-01T00:00:09Z",
+            "message": {"content": [reply]},
+            "toolUseResult": {"exitCode": 0},
+        }
+    )
+    call, batch, sole = rows
+    ordinary = {**batch, "uuid": "batch2", "toolUseResult": {}}
+    for pair in ((batch, sole), (sole, batch), (ordinary, sole, batch), (batch, sole, ordinary)):
+        first, second = _rewrite(tmp_path, [call, *pair])["steps"][1:3]
+        assert first["status"] is None
+        assert "ended_at" not in first
+        assert "_shell_receipt" not in second
+        assert second["status"] == expected
+        assert second["ended_at"] == sole["timestamp"]
+        assert "tool.background" not in second["attributes"]
+    for pair in ((batch, ordinary), (ordinary, batch)):
+        second = _rewrite(tmp_path, [call, *pair])["steps"][2]
+        assert second["status"] is None
+        assert "ended_at" not in second
+
+
+def test_requested_launch_without_ack(tmp_path):
+    _record(tmp_path, "pytest", {}, run_in_background=True)
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    step = _rewrite(tmp_path, rows[:1])["steps"][1]
+    assert step["attributes"]["tool.background"]
+    assert step["status"] is None
+    assert "ended_at" not in step
+
+
+@pytest.mark.parametrize("task_id", [None, "", "  "])
+def test_missing_id_is_not_a_launch(tmp_path, task_id):
+    step = _record(tmp_path, "pwd", {"backgroundTaskId": task_id, "exitCode": 0})["steps"][1]
+    assert step["status"] == "ok"
+    assert step["ended_at"]
+    assert "tool.background" not in step["attributes"]
+
+
+@pytest.mark.parametrize(
+    ("receipt", "expected"),
+    [
+        ({"interrupted": True}, "interrupted"),
+        ({"exitCode": 7}, "error"),
+        ({"exit_code": 2}, "error"),
+        ({"exitCode": 0}, "ok"),
+    ],
+)
+def test_repeated_error_block_cannot_replace_verified_failure(tmp_path, receipt, expected):
+    _record(tmp_path, "pytest", receipt)
+    call, sole = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    reply = {**sole["message"]["content"][0], "is_error": True}
+    sibling = {"type": "tool_result", "tool_use_id": "another"}
+    batch = {
+        **sole,
+        "uuid": "batch",
+        "timestamp": "2026-01-01T00:00:08Z",
+        "message": {"content": [sibling, reply]},
+        "toolUseResult": {},
+    }
+    if expected != "ok":
+        sole["message"]["content"] = [reply]
+    for group in ([batch], [sole, batch], [batch, sole]):
+        step = _rewrite(tmp_path, [call, *group])["steps"][1]
+        individual = expected != "ok" and len(group) > 1
+        assert step["status"] == (expected if individual else "error")
+        assert step["ended_at"] == (sole if individual else batch)["timestamp"]
+        assert "_shell_receipt" not in step
+
+
+@pytest.mark.parametrize("key", ["exitCode", "exit_code"])
+@pytest.mark.parametrize("flagged", [True, False])
+@pytest.mark.parametrize("name", ["Bash", "Shell", "Read"])
+def test_shared_failure_requires_a_flagged_shell(tmp_path, key, flagged, name):
+    _record(tmp_path, "pytest", {key: 7})
+    call, batch = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    call["message"]["content"].append(
+        {"type": "tool_use", "id": "peer", "name": name, "input": {"command": "pwd"}}
+    )
+    reply = batch["message"]["content"][0]
+    batch["message"]["content"].append(
+        {"type": "tool_result", "tool_use_id": "peer", "is_error": flagged}
+    )
+    sole = {
+        **batch,
+        "uuid": "done",
+        "timestamp": "2026-01-01T00:00:09Z",
+        "toolUseResult": {"exitCode": 0},
+        "message": {"content": [reply]},
+    }
+    for _ in range(2):
+        batch["message"]["content"].reverse()
+        raw = _rewrite(tmp_path, [call, batch])
+        first, peer = raw["steps"][1:3]
+        assert first["status"] == ("ok" if flagged and name != "Read" else None)
+        if flagged:
+            assert peer["status"] == "error"
+        elif name != "Read":
+            assert peer["status"] is None
+            assert build_prompt(Trace.from_dict(raw)).count("-> unknown") == 2
+        for group in ([batch, sole], [sole, batch]):
+            step = _rewrite(tmp_path, [call, *group])["steps"][1]
+            assert step["status"] == "ok"
+            assert step["ended_at"] == sole["timestamp"]
+
+
+@pytest.mark.parametrize(
+    "shared", [{"exitCode": 7}, {"exit_code": 5}, {"backgroundTaskId": "j"}, {"interrupted": True}]
+)
+@pytest.mark.parametrize("bare", [None, {}, {"stdout": "run complete"}, {"exitCode": False}])
+def test_unresolved_batch_outranks_bare_replay(tmp_path, shared, bare):
+    _record(tmp_path, "pytest", shared)
+    call, batch = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    call["message"]["content"].append(
+        {"type": "tool_use", "id": "peer", "name": "Bash", "input": {"command": "pwd"}}
+    )
+    reply = batch["message"]["content"][0]
+    batch["message"]["content"].append(
+        {"type": "tool_result", "tool_use_id": "peer", "is_error": False}
+    )
+    replay = {
+        **batch,
+        "uuid": "replay",
+        "timestamp": "2026-01-01T00:00:04Z",
+        "message": {"content": [reply]},
+    }
+    if bare is None:
+        replay.pop("toolUseResult")
+    else:
+        replay["toolUseResult"] = bare
+    assert _rewrite(tmp_path, [call, replay])["steps"][1]["status"] == "ok"
+    done = {
+        **replay,
+        "uuid": "done",
+        "timestamp": "2026-01-01T00:00:09Z",
+        "toolUseResult": {"exit_code": 0},
+    }
+    for group in ([batch, replay], [replay, batch]):
+        first, peer = _rewrite(tmp_path, [call, *group])["steps"][1:3]
+        assert first["status"] is None
+        assert peer["status"] is None
+        assert "ended_at" not in first
+        for events in ([*group, done], [done, *group]):
+            first, peer = _rewrite(tmp_path, [call, *events])["steps"][1:3]
+            assert first["status"] == "ok"
+            assert first["ended_at"] == done["timestamp"]
+            assert peer["status"] is None
 
 
 @pytest.mark.parametrize(
@@ -77,3 +305,21 @@ def test_direct_calls_keep_their_success(tmp_path, command):
 )
 def test_eval_as_command_or_path(tmp_path, command, expected):
     assert _record(tmp_path, command, {"exitCode": 0})["steps"][1]["status"] == expected
+
+
+@pytest.mark.parametrize("option", ["false", "true", 1, False])
+def test_only_boolean_true_requests_background(tmp_path, option):
+    step = _record(tmp_path, "pwd", {"exitCode": 0}, run_in_background=option)["steps"][1]
+    assert "tool.background" not in step["attributes"]
+    assert step["status"] == "ok"
+    assert step["ended_at"]
+
+
+def test_launch_ids_are_observations_not_joins(tmp_path):
+    _record(tmp_path, "pytest", {"backgroundTaskId": "launch-123"})
+    call, first = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    other = {**first, "uuid": "another", "toolUseResult": {"backgroundTaskId": "launch-456"}}
+    step = _rewrite(tmp_path, [call, first, other, first])["steps"][1]
+    assert step["attributes"]["tool.background_task_ids"] == ["launch-123", "launch-456"]
+    assert step["status"] is None
+    assert "ended_at" not in step

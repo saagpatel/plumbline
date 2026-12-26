@@ -113,6 +113,15 @@ syntax has null status. The foreground shell can have an end time even if a test
 exit is unknown. This deliberately includes quoted operators. The syntax screen cannot
 detect every wrapper. A direct command's success describes the tool call only.
 
+A sole foreground result can set `tool.output.failure_hint` even on a direct call.
+The recorder checks for a positive failure or error count in the last 8192 characters
+of each output field, including up to 16 trailing text blocks. It ignores ANSI
+color codes in those slices. The hint looks for same-line counts such as
+`2 failed`, `1 tests failed`, `Failures: 1` and `errors=1`. It excludes unittest's
+`expected failures` field. This is a text heuristic. It does not infer a runner's
+overall verdict or recognize every summary format. The judge sees a caution,
+without raw output or any attribution to an individual test.
+
 Boolean `run_in_background: true` or a nonblank task ID in a sole receipt sets
 `tool.background`. The recorder retains distinct IDs from sole receipts in observation
 order in `tool.background_task_ids`, subject to normal scrubbing. These observations

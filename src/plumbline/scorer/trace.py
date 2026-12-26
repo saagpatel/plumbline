@@ -81,6 +81,7 @@ class PathNode:
     args: Mapping[str, Any]
     status: str | None
     subagent_id: str | None
+    failure_hint: bool = False
 
 
 def _plan(raw: Mapping[str, Any] | None) -> Plan | None:
@@ -137,6 +138,7 @@ def _path_node(step: Step) -> PathNode:
         args=args,
         status=step.status,
         subagent_id=step.subagent_id,
+        failure_hint=step.attributes.get("tool.output.failure_hint") is True,
     )
 
 

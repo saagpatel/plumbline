@@ -39,10 +39,18 @@ def _record(tmp_path, command, receipt, *, name="Bash", extra=(), **options):
 )
 @pytest.mark.parametrize("name", ["Bash", "Shell"])
 def test_masked_exit_never_means_test_success(tmp_path, command, name):
-    raw = _record(tmp_path, command, {"exitCode": 0}, name=name)
-    trace = Trace.from_dict(raw)
-    assert trace.steps_of_kind("tool_call")[0].status is None
-    assert "-> unknown" in build_prompt(trace)
+    prompts = []
+    for output in ("3 failed, 4 passed", "7 passed", "0 failed"):
+        raw = _record(
+            tmp_path, command, {"exitCode": 0, "stdout": "PRIVATE_FIXTURE " + output}, name=name
+        )
+        assert "PRIVATE_FIXTURE" not in json.dumps(raw)
+        trace = Trace.from_dict(raw)
+        assert trace.steps_of_kind("tool_call")[0].status is None
+        prompts.append(build_prompt(trace))
+    assert "unknown (output mentions failures" in prompts[0]
+    assert "output mentions failures" not in prompts[1]
+    assert prompts[1] == prompts[2]
 
 
 @pytest.mark.parametrize(
@@ -323,3 +331,171 @@ def test_launch_ids_are_observations_not_joins(tmp_path):
     assert step["attributes"]["tool.background_task_ids"] == ["launch-123", "launch-456"]
     assert step["status"] is None
     assert "ended_at" not in step
+
+
+def test_batch_does_not_export_unattributed_hint(tmp_path):
+    extra = {"type": "tool_result", "tool_use_id": "another"}
+    raw = _record(tmp_path, "pytest | tail", {"stdout": "2 failed"})
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    rows[-1]["message"]["content"].append(extra)
+    path = tmp_path / "batch.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    assert "tool.output.failure_hint" in raw["steps"][1]["attributes"]
+    assert "tool.output.failure_hint" not in record_session(path)["steps"][1]["attributes"]
+
+
+@pytest.mark.parametrize(
+    ("count", "hint"), [("1 failure", True), ("2 failures", True), ("0 failures, 0 errors", False)]
+)
+def test_failure_nouns_in_prompt(tmp_path, count, hint):
+    raw = _record(
+        tmp_path, "./check", {"exitCode": 0, "stdout": "PRIVATE_FIXTURE 12 runs, " + count}
+    )
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt
+
+
+@pytest.mark.parametrize(("command", "expected"), [("pytest|tail", None), ("./check", "ok")])
+@pytest.mark.parametrize("source", ["stdout", "stderr", "output", "content", "blocks"])
+def test_only_hint_reaches_prompt(tmp_path, command, expected, source):
+    output = "PRIVATE_FIXTURE 3 failed"
+    _record(tmp_path, command, {"exitCode": 0})
+    rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
+    block = rows[-1]["message"]["content"][0]
+    if source == "content":
+        block["content"] = output
+    elif source == "blocks":
+        block["content"] = [{"type": "text", "text": output}]
+    else:
+        rows[-1]["toolUseResult"][source] = output
+    trace = _rewrite(tmp_path, rows)
+    assert trace["steps"][1]["status"] == expected
+    prompt = build_prompt(Trace.from_dict(trace))
+    assert "output mentions failures, attribution unknown" in prompt
+    assert "PRIVATE_FIXTURE" not in json.dumps(trace) + prompt
+
+
+@pytest.mark.parametrize(
+    ("summary", "hint"),
+    [
+        ("\x1b[31m2 failed\x1b[0m", True),
+        ("\x1b[1;31m1\x1b[0m failure", True),
+        ("2 \x1b[31merrors\x1b[0m", True),
+        ("\x1b[32m0 failed\x1b[0m", False),
+        ("\x1b[32m0\x1b[0m errors", False),
+    ],
+)
+def test_colored_counts(tmp_path, summary, hint):
+    raw = _record(tmp_path, "pytest | tail", {"stdout": "PRIVATE_FIXTURE " + summary})
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("Tests run: 9, Failures: 1, Errors: 0", True),
+        ("Tests run: 9, Failures: 0, Errors: 0", False),
+        ("FAILED (failures=1)", True),
+        ("FAILED (failures=0)", False),
+        ("errors = 13", True),
+        ("error: 0", False),
+        ("failure: 1", True),
+    ],
+)
+def test_label_before_count(tmp_path, output, expected):
+    raw = _record(tmp_path, "pytest | tail", {"stdout": "PRIVATE_FIXTURE " + output})
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is expected
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt
+
+
+def test_hint_is_bounded_and_does_not_expose_output(tmp_path):
+    text = "PRIVATE_FIXTURE 9 failed " + "x" * 8192
+    raw = _record(tmp_path, "pytest | tail", {"stdout": text})
+    assert "tool.output.failure_hint" not in raw["steps"][1]["attributes"]
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw)
+    raw = _record(tmp_path, "pytest | tail", {"stdout": text + " 2 errors"}, name="Shell")
+    assert raw["steps"][1]["attributes"]["tool.output.failure_hint"] is True
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw)
+    call, reply = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    reply["toolUseResult"] = {}
+    blocks = [{"type": "text", "text": "9 failed"}] + [{"type": "text", "text": "ok"}] * 16
+    reply["message"]["content"][0]["content"] = blocks
+    assert (
+        "tool.output.failure_hint"
+        not in _rewrite(tmp_path, [call, reply])["steps"][1]["attributes"]
+    )
+    blocks.pop()
+    assert (
+        _rewrite(tmp_path, [call, reply])["steps"][1]["attributes"]["tool.output.failure_hint"]
+        is True
+    )
+
+
+@pytest.mark.parametrize("launch_first", [True, False])
+def test_no_result_hint_on_an_open_launch(tmp_path, launch_first):
+    _record(tmp_path, "pytest", {"stdout": "PRIVATE_FIXTURE 3 failed"})
+    call, output = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    launch = {**output, "uuid": "launch", "toolUseResult": {"backgroundTaskId": "task"}}
+    replies = [launch, output] if launch_first else [output, launch]
+    raw = _rewrite(tmp_path, [call, *replies])
+    step = raw["steps"][1]
+    assert step["status"] is None
+    assert step["attributes"]["tool.background_task_ids"] == ["task"]
+    assert "tool.output.failure_hint" not in step["attributes"]
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw)
+
+
+@pytest.mark.parametrize(
+    ("summary", "hint"),
+    [
+        ("Passed: 12  Failures: 0  Errors: 0", False),
+        ("Tests: 12\nErrors: 0", False),
+        ("Tests: 12\r\nErrors = 0", False),
+        ("12\nfailed", False),
+        ("Tests: 12 Errors = 0", False),
+        ("Tests: 12 Errors = 1", True),
+        ("Passed: 12 Failed: 0", False),
+        ("Failed! - Failed: 1, Passed: 0, Skipped: 0, Total: 1", True),
+        ("Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1", False),
+        ("Tests: 1 failed, 7 passed", True),
+        ("Passed: 12 \x1b[32mFailures\x1b[0m: 0", False),
+        ("Tests: 22  Failures=0  Errors=1", True),
+    ],
+)
+def test_summary_count_belongs_to_its_own_field(tmp_path, summary, hint):
+    raw = _record(
+        tmp_path, "./check | tail", {"exitCode": 0, "stdout": "PRIVATE_FIXTURE " + summary}
+    )
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
+    assert raw["steps"][1]["status"] is None
+
+
+@pytest.mark.parametrize(
+    ("summary", "hint"),
+    [
+        ("0% tests passed, 1 tests failed out of 1", True),
+        ("100% tests passed, 0 tests failed out of 1", False),
+        ("1 test failed", True),
+        ("12 tests failed: 0", False),
+        ("OK (expected failures=1)", False),
+        ("OK (skipped=2, expected failures=3)", False),
+        ("FAILED (failures=1, expected failures=1)", True),
+        ("FAILED (expected failures=1, errors=2)", True),
+        ("1 expected failure", False),
+        ("1 test failure", True),
+        ("2 unexpected failures", True),
+        ("Tests: 12 tests failed: 0", False),
+    ],
+)
+def test_runner_summaries_and_expected_failures(tmp_path, summary, hint):
+    raw = _record(tmp_path, "ctest | tail", {"exitCode": 0, "stdout": "PRIVATE_FIXTURE " + summary})
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in prompt + json.dumps(raw)
+    assert raw["steps"][1]["status"] is None

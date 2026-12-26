@@ -113,8 +113,10 @@ syntax has null status. The foreground shell can have an end time even if a test
 exit is unknown. This deliberately includes quoted operators. The syntax screen cannot
 detect every wrapper. A direct command's success describes the tool call only.
 
-An explicit background request or a nonblank task ID in a sole receipt sets
-`tool.background`. Shared launch evidence withholds success for that batch without
+Boolean `run_in_background: true` or a nonblank task ID in a sole receipt sets
+`tool.background`. The recorder retains distinct IDs from sole receipts in observation
+order in `tool.background_task_ids`, subject to normal scrubbing. These observations
+do not link steps. Shared launch evidence withholds success for that batch without
 labeling siblings as background tasks. It cannot erase a separate, individual
 completion for a foreground command. On acknowledgement of a launch, status
 stays null and the end time stays absent. A later TaskOutput is a separate call, even

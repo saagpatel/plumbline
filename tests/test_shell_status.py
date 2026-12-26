@@ -76,6 +76,7 @@ def test_launch_is_open_even_if_a_poll_succeeds(tmp_path, background, receipt):
     launch, done = [s for s in raw["steps"] if s["kind"] == "tool_call"]
     assert launch["status"] is None
     assert "ended_at" not in launch
+    assert launch["attributes"].get("tool.background_task_ids", []) == (["task"] if receipt else [])
     assert done["status"] == "ok"
     assert "-> unknown" in build_prompt(Trace.from_dict(raw))
 
@@ -134,6 +135,8 @@ def test_only_individual_launch_evidence_persists(tmp_path, shared, command, exp
     rows[1]["message"]["content"].append(reply)
     first, second = _rewrite(tmp_path, rows)["steps"][1:3]
     assert first["attributes"]["tool.background"]
+    assert "tool.background_task_ids" not in first["attributes"]
+    assert "tool.background_task_ids" not in second["attributes"]
     assert "tool.background" not in second["attributes"]
     assert second["status"] is None
     assert "ended_at" not in second
@@ -302,3 +305,21 @@ def test_unresolved_batch_outranks_bare_replay(tmp_path, shared, bare):
 )
 def test_eval_as_command_or_path(tmp_path, command, expected):
     assert _record(tmp_path, command, {"exitCode": 0})["steps"][1]["status"] == expected
+
+
+@pytest.mark.parametrize("option", ["false", "true", 1, False])
+def test_only_boolean_true_requests_background(tmp_path, option):
+    step = _record(tmp_path, "pwd", {"exitCode": 0}, run_in_background=option)["steps"][1]
+    assert "tool.background" not in step["attributes"]
+    assert step["status"] == "ok"
+    assert step["ended_at"]
+
+
+def test_launch_ids_are_observations_not_joins(tmp_path):
+    _record(tmp_path, "pytest", {"backgroundTaskId": "launch-123"})
+    call, first = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    other = {**first, "uuid": "another", "toolUseResult": {"backgroundTaskId": "launch-456"}}
+    step = _rewrite(tmp_path, [call, first, other, first])["steps"][1]
+    assert step["attributes"]["tool.background_task_ids"] == ["launch-123", "launch-456"]
+    assert step["status"] is None
+    assert "ended_at" not in step

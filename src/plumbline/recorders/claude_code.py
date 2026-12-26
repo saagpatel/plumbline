@@ -236,7 +236,7 @@ def _tool_step(ev: JsonObj, block: JsonObj, sub_id: str | None, ts: str, block_i
             "tool.arguments": inp,
             "tool.result.kind": _RESULT_KIND.get(name, "other"),
         }
-        if name in ("Bash", "Shell") and _as_dict(inp).get("run_in_background"):
+        if name in ("Bash", "Shell") and _as_dict(inp).get("run_in_background") is True:
             attrs["tool.background"] = True
         kind = "tool_call"
     step = _base_step(block_id, kind, ev, sub_id, ts)
@@ -338,6 +338,9 @@ def _record_shell(
     result = _as_dict(ev.get("toolUseResult"))
     if sole_result and _launch_receipt(result):
         attrs["tool.background"] = True
+        ids = attrs.setdefault("tool.background_task_ids", [])
+        if result["backgroundTaskId"] not in ids:
+            ids.append(result["backgroundTaskId"])
     background = bool(attrs.get("tool.background"))
 
     evidence = _evidence(

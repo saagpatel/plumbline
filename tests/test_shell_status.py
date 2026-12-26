@@ -137,10 +137,13 @@ def _rewrite(tmp_path, rows):
     return record_session(path)
 
 
-def test_only_individual_launch_evidence_persists(tmp_path):
+@pytest.mark.parametrize("shared", [{"backgroundTaskId": "task"}, {"interrupted": True}])
+@pytest.mark.parametrize(("command", "expected"), [("pwd", "ok"), ("pytest | tail", None)])
+def test_only_individual_launch_evidence_persists(tmp_path, shared, command, expected):
     _record(tmp_path, "pytest", {"backgroundTaskId": "task"}, run_in_background=True)
     rows = list(map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines()))
-    other = {"type": "tool_use", "name": "Bash", "id": "other", "input": {"command": "pwd"}}
+    rows[1]["toolUseResult"] = shared
+    other = {"type": "tool_use", "name": "Bash", "id": "other", "input": {"command": command}}
     reply = {"type": "tool_result", "tool_use_id": "other", "is_error": False}
     rows[0]["message"]["content"].append(other)
     rows[1]["message"]["content"].append(reply)
@@ -158,11 +161,32 @@ def test_only_individual_launch_evidence_persists(tmp_path):
             "toolUseResult": {"exitCode": 0},
         }
     )
-    first, second = _rewrite(tmp_path, rows)["steps"][1:3]
-    assert first["status"] is None
-    assert "ended_at" not in first
-    assert second["status"] == "ok"
-    assert second["ended_at"] == rows[-1]["timestamp"]
+    call, batch, sole = rows
+    ordinary = {**batch, "uuid": "batch2", "toolUseResult": {}}
+    for pair in ((batch, sole), (sole, batch), (ordinary, sole, batch), (batch, sole, ordinary)):
+        first, second = _rewrite(tmp_path, [call, *pair])["steps"][1:3]
+        assert first["status"] is None
+        assert "ended_at" not in first
+        assert "_shell_receipt" not in second
+        assert second["status"] == expected
+        assert second["ended_at"] == sole["timestamp"]
+        assert "tool.background" not in second["attributes"]
+    for pair in ((batch, ordinary), (ordinary, batch)):
+        second = _rewrite(tmp_path, [call, *pair])["steps"][2]
+        assert second["status"] is None
+        assert "ended_at" not in second
+
+
+@pytest.mark.parametrize(
+    ("count", "hint"), [("1 failure", True), ("2 failures", True), ("0 failures, 0 errors", False)]
+)
+def test_failure_nouns_in_prompt(tmp_path, count, hint):
+    raw = _record(
+        tmp_path, "./check", {"exitCode": 0, "stdout": "PRIVATE_FIXTURE 12 runs, " + count}
+    )
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is hint
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt
 
 
 def test_requested_launch_without_ack(tmp_path):

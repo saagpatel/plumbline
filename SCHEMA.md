@@ -119,7 +119,8 @@ caution, without raw output or any attribution to an individual test.
 
 An explicit background request or a nonblank task ID in a sole receipt sets
 `tool.background`. Shared launch evidence withholds success for that batch without
-labeling siblings as background tasks. On acknowledgement of a launch, status
+labeling siblings as background tasks. It cannot erase a separate, individual
+completion for a foreground command. On acknowledgement of a launch, status
 stays null and the end time stays absent. A later TaskOutput is a separate call, even
 when it reports completion. Task IDs alone cannot establish which launch finished.
 Explicit errors and interruptions still apply. Existing traces are unchanged.

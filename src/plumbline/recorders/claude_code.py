@@ -146,6 +146,9 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
     if infer_text_decisions:
         steps.extend(_text_decision_steps(events))
 
+    for step in steps:
+        step.pop("_shell_receipt", None)
+
     # Stable sort: equal timestamps keep insertion (≈ event) order.
     steps.sort(key=lambda s: s["started_at"])
     trace: JsonObj = {"plumbline_version": PLUMBLINE_VERSION, "run": run, "steps": steps}
@@ -265,7 +268,9 @@ def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
         outputs.append(content)
     return any(
         isinstance(output, str)
-        and re.search(r"\b[1-9][0-9]*\s+(?:failed|errors?)\b", output[-8192:], re.IGNORECASE)
+        and re.search(
+            r"\b[1-9][0-9]*\s+(?:failed|failures?|errors?)\b", output[-8192:], re.IGNORECASE
+        )
         for output in outputs
     )
 
@@ -275,6 +280,23 @@ def _launch_receipt(result: JsonObj) -> bool:
     return isinstance(task_id, str) and bool(task_id.strip())
 
 
+def _weaker_receipt(step: JsonObj, *, sole_result: bool, shared_uncertainty: bool) -> bool:
+    """Only compare non-error receipts on the same shell step.
+
+    A sole completion wins over a batch. Within batches, an ambiguous launch or
+    interruption wins over apparent success. Discard this bookkeeping before export.
+    """
+    if sole_result:
+        step["_shell_receipt"] = "individual"
+    elif step.get("_shell_receipt") == "individual":
+        return True
+    elif shared_uncertainty:
+        step["_shell_receipt"] = "uncertain"
+    elif step.get("_shell_receipt") == "uncertain":
+        return True
+    return False
+
+
 def _record_status(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: bool) -> None:
     result = _as_dict(ev.get("toolUseResult"))
     attrs = step["attributes"]
@@ -282,6 +304,8 @@ def _record_status(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: b
     launch = shell and _launch_receipt(result)
     if launch and sole_result:
         attrs["tool.background"] = True
+        attrs.pop("tool.output.failure_hint", None)
+    uncertain = launch or bool(result.get("interrupted"))
     if result.get("interrupted") and (sole_result or not shell):
         step["status"] = "interrupted"
     elif block.get("is_error") or (
@@ -290,9 +314,12 @@ def _record_status(step: JsonObj, block: JsonObj, ev: JsonObj, *, sole_result: b
         and any(_nonzero_integer_exit(result.get(k)) for k in ("exitCode", "exit_code"))
     ):
         step["status"] = "error"
-    elif shell and step["status"] in ("error", "interrupted"):
+    elif shell and (
+        step["status"] in ("error", "interrupted")
+        or _weaker_receipt(step, sole_result=sole_result, shared_uncertainty=uncertain)
+    ):
         return
-    elif attrs.get("tool.background") or launch or (shell and result.get("interrupted")):
+    elif attrs.get("tool.background") or (shell and uncertain):
         # Shared evidence withholds success here without claiming which call launched.
         step["status"] = None
         step.pop("ended_at", None)

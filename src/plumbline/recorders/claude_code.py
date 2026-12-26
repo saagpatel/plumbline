@@ -277,7 +277,14 @@ def _masked_exit(command: object) -> bool:
     return (
         not isinstance(command, str)
         or not command.strip()
-        or bool(re.search(r"[|;&<>\n\r!\\\x60$(){}]|\beval\b|^\s*(?:time|coproc)\b", command))
+        or bool(re.search(r"[|;&<>\n\r!\\\x60$(){}]|^\s*(?:time|coproc)\b", command))
+        or bool(
+            re.match(
+                r"\s*(?:(?:[A-Za-z_]\w*=\S*|command|builtin|--|-p)\s+)*"
+                r"""(?:eval|'eval'|"eval")(?:\s|$)""",
+                command,
+            )
+        )
     )
 
 
@@ -296,7 +303,8 @@ def _failure_hint(block: JsonObj, result: JsonObj) -> bool:
     return any(
         isinstance(output, str)
         and re.search(
-            r"\b[1-9][0-9]*\s+(?:failed|failures?|errors?)\b",
+            r"\b[1-9][0-9]*\s+(?:failed|failures?|errors?)\b"
+            r"|\b(?:failures?|errors?)\s*[:=]\s*[1-9][0-9]*\b",
             re.sub(r"(?:\x1b\[|\x9b)[0-9;:]*m", "", output[-8192:]),
             re.IGNORECASE,
         )
@@ -312,7 +320,8 @@ def _launch_receipt(result: JsonObj) -> bool:
 class _Receipt(IntEnum):
     """Precedence for duplicate results on one shell step, never exported."""
 
-    BATCH = 1
+    BATCH = 0
+    BARE = 1
     UNCERTAIN_BATCH = 2
     FOREGROUND = 3
     LAUNCH = 4
@@ -320,6 +329,13 @@ class _Receipt(IntEnum):
     INDIVIDUAL_ERROR = 6
     NONZERO_EXIT = 7
     INTERRUPTED = 8
+
+
+def _affirmative_exit(result: JsonObj) -> bool:
+    return any(
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value == 0
+        for value in (result.get("exitCode"), result.get("exit_code"))
+    )
 
 
 def _evidence(
@@ -331,11 +347,12 @@ def _evidence(
         return _Receipt.NONZERO_EXIT
     if block.get("is_error"):
         return _Receipt.INDIVIDUAL_ERROR if sole_result else _Receipt.BATCH_ERROR
-    if background or sole_result:
-        return _Receipt.LAUNCH if background else _Receipt.FOREGROUND
-    if unassigned_exit or _launch_receipt(result) or result.get("interrupted"):
-        return _Receipt.UNCERTAIN_BATCH
-    return _Receipt.BATCH
+    if background:
+        return _Receipt.LAUNCH
+    if sole_result:
+        return _Receipt.FOREGROUND if _affirmative_exit(result) else _Receipt.BARE
+    uncertain = unassigned_exit or _launch_receipt(result) or result.get("interrupted")
+    return _Receipt.UNCERTAIN_BATCH if uncertain else _Receipt.BATCH
 
 
 def _record_shell(
@@ -358,7 +375,7 @@ def _record_shell(
         unassigned_exit=unassigned_exit,
     )
     # Keep the first observation of the strongest evidence, including its timestamp.
-    if evidence <= step.get("_shell_receipt", 0):
+    if evidence <= step.get("_shell_receipt", -1):
         return
     step["_shell_receipt"] = evidence
     if evidence == _Receipt.INTERRUPTED:

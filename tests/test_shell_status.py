@@ -308,3 +308,80 @@ def test_colored_counts(tmp_path, summary, hint):
     prompt = build_prompt(Trace.from_dict(raw))
     assert ("output mentions failures" in prompt) is hint
     assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt
+
+
+@pytest.mark.parametrize(
+    "shared", [{"exitCode": 7}, {"exit_code": 5}, {"backgroundTaskId": "j"}, {"interrupted": True}]
+)
+@pytest.mark.parametrize("bare", [None, {}, {"stdout": "run complete"}, {"exitCode": False}])
+def test_unresolved_batch_outranks_bare_replay(tmp_path, shared, bare):
+    _record(tmp_path, "pytest", shared)
+    call, batch = map(json.loads, (tmp_path / "test.jsonl").read_text().splitlines())
+    call["message"]["content"].append(
+        {"type": "tool_use", "id": "peer", "name": "Bash", "input": {"command": "pwd"}}
+    )
+    reply = batch["message"]["content"][0]
+    batch["message"]["content"].append(
+        {"type": "tool_result", "tool_use_id": "peer", "is_error": False}
+    )
+    replay = {
+        **batch,
+        "uuid": "replay",
+        "timestamp": "2026-01-01T00:00:04Z",
+        "message": {"content": [reply]},
+    }
+    if bare is None:
+        replay.pop("toolUseResult")
+    else:
+        replay["toolUseResult"] = bare
+    assert _rewrite(tmp_path, [call, replay])["steps"][1]["status"] == "ok"
+    done = {
+        **replay,
+        "uuid": "done",
+        "timestamp": "2026-01-01T00:00:09Z",
+        "toolUseResult": {"exit_code": 0},
+    }
+    for group in ([batch, replay], [replay, batch]):
+        first, peer = _rewrite(tmp_path, [call, *group])["steps"][1:3]
+        assert first["status"] is None
+        assert peer["status"] is None
+        assert "ended_at" not in first
+        for events in ([*group, done], [done, *group]):
+            first, peer = _rewrite(tmp_path, [call, *events])["steps"][1:3]
+            assert first["status"] == "ok"
+            assert first["ended_at"] == done["timestamp"]
+            assert peer["status"] is None
+
+
+@pytest.mark.parametrize(
+    ("output", "expected"),
+    [
+        ("Tests run: 9, Failures: 1, Errors: 0", True),
+        ("Tests run: 9, Failures: 0, Errors: 0", False),
+        ("FAILED (failures=1)", True),
+        ("FAILED (failures=0)", False),
+        ("errors = 13", True),
+        ("error: 0", False),
+        ("failure: 1", True),
+    ],
+)
+def test_label_before_count(tmp_path, output, expected):
+    raw = _record(tmp_path, "pytest | tail", {"stdout": "PRIVATE_FIXTURE " + output})
+    prompt = build_prompt(Trace.from_dict(raw))
+    assert ("output mentions failures" in prompt) is expected
+    assert "PRIVATE_FIXTURE" not in json.dumps(raw) + prompt
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("pytest tests/eval/test_api.py", "ok"),
+        ("echo eval", "ok"),
+        ("eval false", None),
+        ("  eval 'pytest'", None),
+        ("builtin eval false", None),
+        ("command eval false", None),
+    ],
+)
+def test_eval_as_command_or_path(tmp_path, command, expected):
+    assert _record(tmp_path, command, {"exitCode": 0})["steps"][1]["status"] == expected

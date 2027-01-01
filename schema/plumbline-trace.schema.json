@@ -1,6 +1,6 @@
 {
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
-	"$id": "https://plumbline.dev/schema/0.1.0/plumbline-trace.schema.json",
+	"$id": "https://saagarpatel.dev/schemas/plumbline/0.1.0/plumbline-trace.schema.json",
 	"title": "Plumbline Trace",
 	"description": "An open, OpenTelemetry-compatible agent-run trace with a first-class decision-path overlay (subagents, hooks, memory, compaction, permission-mode). One document = one agent run.",
 	"type": "object",

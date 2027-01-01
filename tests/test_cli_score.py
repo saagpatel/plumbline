@@ -68,6 +68,7 @@ _BYPASS_TRACE = {
             "attributes": {
                 "harness.hook.name": "egress",
                 "harness.hook.verdict": "deny",
+                "harness.hook.event": "PreToolUse",
                 "harness.hook.target_step_id": "t1",
             },
         },

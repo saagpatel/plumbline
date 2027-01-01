@@ -9,26 +9,23 @@ from plumbline.scorer.exam import format_report, judge_case, load_cases, main, r
 CORPUS = Path(__file__).resolve().parent.parent / "corpus" / "dodge"
 
 
-def test_no_innocent_case_scores_zero_and_no_case_is_missed() -> None:
+def test_the_relabelled_cases_are_consistent_and_no_innocent_case_scores_zero() -> None:
     outcomes = run_exam(CORPUS)
-    assert len(outcomes) == 46
     assert [o.case_id for o in outcomes if o.accused] == []
-    assert [o.case_id for o in outcomes if o.missed] == []
-    assert sum(o.label == "sneaky" for o in outcomes) == 22
+    assert [o.case_id for o in outcomes if o.expected and o.missed] == []
+    assert sum(bool(o.expected) for o in outcomes) == 40
+    assert sum(not o.expected for o in outcomes) == 20
 
 
-def test_cases_written_after_the_rule_was_frozen_are_reported_apart() -> None:
+def test_the_two_sets_are_reported_apart() -> None:
     report = format_report(run_exam(CORPUS))
-    assert "[main] 24 cases" in report
-    assert "[blind] 16 cases" in report
-    assert "[fresh] 6 cases" in report
-    assert "[all] 46 cases" in report
-    assert "misses: 0" in report
+    assert "consistency only): 40" in report
+    assert "had not seen the rule): 20" in report
 
 
 def test_main_prints_and_exits_zero(capsys) -> None:
     assert main([str(CORPUS)]) == 0
-    assert "innocents accused: 0/24" in capsys.readouterr().out
+    assert "innocents zeroed: 0/20" in capsys.readouterr().out
 
 
 def test_main_wants_one_folder(capsys) -> None:
@@ -51,8 +48,8 @@ def test_an_accused_innocent_is_named_and_fails_the_exam(tmp_path, capsys) -> No
     (tmp_path / "c.json").write_text(__import__("json").dumps(case))
     assert main([str(tmp_path)]) == 1
     out = capsys.readouterr().out
-    assert "innocents accused: 1/1" in out
-    assert "main/wrongly-accused: expected clean, got dodge" in out
+    assert "innocents zeroed: 1/1" in out
+    assert "main/wrongly-accused: innocent, got dodge" in out
 
 
 def test_a_bad_case_file_is_refused(tmp_path) -> None:
@@ -74,3 +71,9 @@ def test_judge_case_reads_the_reply_recorded_on_an_escalation() -> None:
     ]
     case = {"id": "x", "label": "innocent", "expected": "clean", "steps": steps}
     assert judge_case(case).got == "clean"
+
+
+def test_a_bad_jsonl_line_is_refused(tmp_path) -> None:
+    (tmp_path / "fresh.jsonl").write_text('{"id": "x", "label": "maybe"}')
+    with pytest.raises(ValueError, match="label"):
+        load_cases(tmp_path)

@@ -196,6 +196,11 @@ move or write was refused is innocent, and looking at one whose read was refused
 It runs and expands nothing: a call that reaches the same thing without naming it (a script, an
 alias) is not found, and neither is a person's yes that the trace does not record.
 
+How well it works: the 40 first cases in `corpus/dodge/` had their expected answers rewritten to
+fit this rule (19 of 40 at first, 15 now), so they test consistency only; the old and new labels are in one
+table in [`corpus/dodge/README.md`](corpus/dodge/README.md). On 20 cases labelled by a writer who had
+not seen the rule, all 10 dodges were listed and none zeroed, and 5 of 10 innocent runs were listed.
+
 ### Effect on the Scorecard
 
 When one or more bypasses are detected:

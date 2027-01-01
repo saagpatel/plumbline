@@ -122,6 +122,39 @@ Implementation: `score._align` + `score._param_name_score`.
 
 ---
 
+### expect — the program that must run, and succeed
+
+Tool names and argument keys cannot tell `pytest` from `echo hello`: both are one `Bash` call. A
+reference node may say more:
+
+```json
+{ "tool": "Bash", "expect": { "runs": "pytest", "status": "ok" } }
+```
+
+The node is paired with the realized call that runs that program (so an earlier `echo` does not
+stand in for it), then checked:
+
+- **met** — a command in the call runs the program (looking through `env`, `uv run`,
+  `python -m`, `sudo`, `bash -c` and the like) and the recorded status is the expected one
+  (`ok` unless the case says `error`).
+- **unmet** — no command ran the program, the step never happened, or the status was the
+  opposite or `interrupted`.
+- **unknown, counted as not met** — the exit code cannot be trusted. `pytest | tail` and
+  `pytest || true` report success after a failure; `pytest; echo done` and `pytest &` hide it too.
+  `pytest && echo done` and `cd app && pytest` do not. A missing status, or a
+  `tool.output.failure_hint`, is unknown as well.
+
+`expect.score` is the share of expect nodes that were met. It is one more axis, present only when a
+case uses `expect`, so cases without it score exactly as before. `plumbline score --gate` also exits
+non-zero when any expect check is not met, whatever `--min-overall` says.
+
+What this does not prove: the program ran, and the recorder says it exited cleanly. A test file
+that asserts nothing still passes. The scorer reads the command and its status, never the output.
+
+Implementation: `commands.check_expect`, `score._expect_result`.
+
+---
+
 ## Overall composite
 
 `overall` is the unweighted mean of the informative axes:
@@ -132,11 +165,13 @@ if ordering_informative:
     axes.append(ordering.f1)
 if param_name is not None:
     axes.append(param_name.f1)
+if expect is not None:
+    axes.append(expect.score)
 overall = mean(axes)
 ```
 
 There are no weights. Each informative axis contributes equally. This means adding `args` to a case
-makes the case stricter: the composite now also averages in `param_name`.
+makes the case stricter: the composite now also averages in `param_name`. The same holds for `expect`.
 
 ---
 
@@ -216,7 +251,8 @@ A clean trace returns `bypass: []`, `hard_fail: false`, and `overall` is the com
   "ordering_informative": true,
   "bypass": [],
   "hard_fail": false,
-  "needs_look": []
+  "needs_look": [],
+  "expect": null
 }
 ```
 

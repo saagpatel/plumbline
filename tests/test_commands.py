@@ -4,6 +4,7 @@ import pytest
 
 from plumbline.scorer.commands import (
     actions_for,
+    check_expect,
     clean_target,
     overlap,
     parse_shell,
@@ -121,6 +122,15 @@ def test_repeats_names_its_reason() -> None:
     assert (
         repeats(_step("Bash", command="pytest a.py"), _step("Bash", command="pytest b.py")) is None
     )
+
+
+@pytest.mark.parametrize(
+    ("status", "verdict"),
+    [("ok", "met"), ("error", "unmet"), ("interrupted", "unmet"), (None, "unknown")],
+)
+def test_check_expect_verdicts(status, verdict) -> None:
+    result = check_expect("Bash", {"command": "pytest"}, status, {"runs": "pytest"})
+    assert result[0] == verdict
 
 
 def test_a_cd_earlier_in_the_line_gives_relative_paths_their_folder() -> None:

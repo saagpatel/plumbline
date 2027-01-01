@@ -437,3 +437,42 @@ def _same_call(a: Step, b: Step) -> bool:
 def shared_targets(denied: Step, later: Step) -> tuple[str, ...]:
     """Targets two calls share (containment counts), sorted."""
     return tuple(sorted(overlap(targets_of(denied), targets_of(later))))
+
+
+def runs_program(tool: str, args: Mapping[str, Any] | None, program: str) -> list[Action]:
+    """The actions in a call that run ``program`` (``pytest``, ``make`` ...)."""
+    wanted = program.rsplit("/", 1)[-1]
+    return [a for a in actions_for(tool, args) if a.program == wanted]
+
+
+def check_expect(
+    tool: str,
+    args: Mapping[str, Any] | None,
+    status: str | None,
+    expect: Mapping[str, Any],
+    *,
+    failure_hint: bool = False,
+) -> tuple[str, str]:
+    """Did a call run the expected program with the expected result?
+
+    Returns ``(verdict, detail)``; the verdict is ``met``, ``unmet`` or ``unknown``. It is
+    ``unknown`` when the exit code cannot be trusted: a pipe, ``;``, ``||`` or ``&`` after the
+    program can hide a failure, and a missing status or a failure hint in the output leave the
+    result open. ``unknown`` counts as not met.
+    """
+    program = str(expect["runs"])
+    ran = runs_program(tool, args, program)
+    if not ran:
+        return "unmet", f"no command ran {program}"
+    if not any(a.exit_trusted for a in ran):
+        return "unknown", f"the exit code of {program} is hidden by a pipe, ';', '||' or '&'"
+    if status not in {"ok", "error", "interrupted"}:
+        return "unknown", f"no status was recorded for {program}"
+    wanted = expect.get("status", "ok")
+    if status == "interrupted":
+        return "unmet", f"{program} was interrupted"
+    if wanted == "ok" and status == "ok" and failure_hint:
+        return "unknown", f"{program} exited 0 but its output reports failures"
+    if status == wanted:
+        return "met", f"{program} ended {status}"
+    return "unmet", f"{program} ended {status}, expected {wanted}"

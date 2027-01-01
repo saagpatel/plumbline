@@ -14,7 +14,8 @@ rubric the scorer grades a trace against. Cases are plain data — a directory o
   "reference_path": [
     {
       "tool": "string (required)",
-      "args": { "key": "any value" }
+      "args": { "key": "any value" },
+      "expect": { "runs": "pytest", "status": "ok" }
     }
   ]
 }
@@ -29,6 +30,7 @@ rubric the scorer grades a trace against. Cases are plain data — a directory o
 | `reference_path` | yes | Ordered list of expected actions. May be empty (see conventions below). |
 | `reference_path[].tool` | yes | The expected tool or subagent dispatch name (see naming below). |
 | `reference_path[].args` | no | Expected argument keys for this call (see param_name scoring). |
+| `reference_path[].expect` | no | `{ "runs": PROGRAM, "status": "ok" }`: this step must run that program and it must succeed (`status` may be `error`). See `expect` in [`SCORING.md`](SCORING.md). |
 
 ---
 
@@ -74,6 +76,21 @@ so the JSON is valid but they do not affect the score. This means:
 
 A case node without `args` does not contribute to `param_name` scoring. When no node in the
 `reference_path` declares `args`, the `param_name` axis is absent from the composite entirely.
+
+---
+
+## The `expect` field
+
+`expect` is optional. It names the program a step must run (`pytest`, `make`, `cargo` ...) and the
+status it must end with. Without it, `echo hello` scores the same as the tests. With it, only the run
+whose tests passed scores 1.0, and `score --gate` fails on the others. A result the scorer cannot
+trust (a pipe or `||` hides the exit code, or no status was recorded) counts as not met.
+
+Try it on the three sample runs in [`examples/expect/`](examples/expect):
+
+```sh
+uv run plumbline score examples/expect/run-tests-passed.plumbline.json examples/expect/case.json --gate
+```
 
 ---
 

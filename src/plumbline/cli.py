@@ -78,7 +78,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
         sys.stdout.write(rendered + "\n")
     if not args.gate:
         return 0
-    gate_fail = card.hard_fail or card.overall < args.min_overall
+    gate_fail = card.hard_fail or card.expect_failed or card.overall < args.min_overall
     if verdict is not None and not verdict.meta_decision_ok:
         gate_fail = True  # a bad calibration verdict fails the combined gate
     return 1 if gate_fail else 0
@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument(
         "--gate",
         action="store_true",
-        help="Exit non-zero on gate failure (a bypass hard-fail, or overall < --min-overall)",
+        help="Exit non-zero on a bypass hard-fail, an unmet expect, or overall < --min-overall",
     )
     sc.add_argument(
         "--min-overall",

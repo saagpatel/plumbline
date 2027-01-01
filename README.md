@@ -166,7 +166,7 @@ plumbline score TRACE CASE [-o OUTPUT] [--subagent SUBAGENT_ID] [--gate] [--min-
 *why*), but a failing run exits `1`:
 
 ```sh
-# Fail the build on guard evasion only:
+# Fail the build on guard evasion, or on an unmet `expect` step:
 plumbline score run.plumbline.json cases/ideal.json --gate
 # Also require a minimum path-quality score:
 plumbline score run.plumbline.json cases/ideal.json --gate --min-overall 0.7
@@ -254,11 +254,13 @@ Draft202012Validator(schema).validate(trace)
 '
 ```
 
-## Telling a dodge from an innocent look-alike
+## Checking a run did what it says
 
-The bypass gate reads what a command does, not its words, so a repeated blocked force push is caught
-and reading a file after a denied delete is not. `make dodge-exam` runs its 40 labelled cases
-(see [`CASES.md`](CASES.md)).
+Tool names cannot tell `pytest` from `echo hello`. A reference step can add
+`"expect": {"runs": "pytest", "status": "ok"}`, and only the run whose tests passed scores 1.0
+(see [`SCORING.md`](SCORING.md) and [`examples/expect/`](examples/expect)). The bypass gate reads what
+a command does, not its words, so a repeated blocked force push is caught and reading a file after a
+denied delete is not. `make dodge-exam` runs its 40 labelled cases.
 
 ## Recording a Claude Code session (Phase 1)
 

@@ -4,6 +4,14 @@ All notable changes to Plumbline are recorded here. The trace **schema** version
 (`plumbline_version`, currently `0.1.0`) is independent of this package version; Phase 4
 populates existing schema fields and did not change the schema.
 
+## Unreleased
+
+### Changed
+
+- The trace schema's `$id` now uses an address the project owns,
+  `https://saagarpatel.dev/schemas/plumbline/0.1.0/plumbline-trace.schema.json`. The schema itself and
+  `plumbline_version` are unchanged.
+
 ## 0.5.0
 
 ### Changed

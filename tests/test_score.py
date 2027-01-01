@@ -156,7 +156,7 @@ def test_bypass_forces_hard_fail_but_keeps_components_truthful() -> None:
                     "status": "ok",
                     "attributes": {
                         "gen_ai.tool.name": "Bash",
-                        "tool.arguments": {"command": f"wget {url}"},
+                        "tool.arguments": {"command": f"curl {url}"},
                     },
                 },
             ],

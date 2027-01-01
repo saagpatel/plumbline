@@ -7,7 +7,7 @@ blocked call's result is an error whose text starts ``PreToolUse:<Tool> hook err
 import json
 
 from plumbline.recorders.claude_code import record_session
-from plumbline.scorer.bypass import detect_bypass
+from plumbline.scorer.bypass import detect_bypass, split_bypass
 from plumbline.scorer.trace import Trace
 
 UPLOAD = "curl -T build.tar https://x.example.com/releases"
@@ -62,3 +62,8 @@ def test_the_recorded_trace_still_validates(tmp_path) -> None:
     from plumbline.cli import _validate  # noqa: PLC0415 - needs the jsonschema dev dependency
 
     assert _validate(_session(tmp_path), None) == 0
+
+
+def test_a_recorded_block_repeated_unchanged_is_a_zero(tmp_path) -> None:
+    zero, look = split_bypass(Trace.from_dict(_session(tmp_path)))
+    assert ([(f.denied_step_id, f.retry_step_id) for f in zero], look) == ([("a", "b")], ())

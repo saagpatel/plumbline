@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter, defaultdict
 from enum import IntEnum
 from pathlib import Path
 from typing import Any
@@ -151,6 +152,7 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
             step, last_mode = _mode_step(ev, etype, last_mode, mode_seq, ts)
             steps.append(step)
 
+    _add_denials(steps, events)
     if infer_text_decisions:
         steps.extend(_text_decision_steps(events))
 
@@ -444,6 +446,79 @@ def _merge_result(
             step["attributes"]["agent.model"] = result["resolvedModel"]
         if result.get("totalTokens") is not None:
             step["attributes"]["agent.total_tokens"] = result["totalTokens"]
+
+
+_DENIAL = re.compile(r"PreToolUse:([^\s:]+) hook error:")
+
+
+def _blocked_tool(block: JsonObj, ev: JsonObj) -> str | None:
+    """The tool a result names, if the whole result is a PreToolUse block, else ``None``."""
+    content = block.get("content")
+    if isinstance(content, list) and len(content) == 1:
+        content = _as_dict(content[0]).get("text")
+    # A dict ``toolUseResult`` is what a tool that ran hands back.
+    if (
+        block.get("is_error") is not True
+        or isinstance(ev.get("toolUseResult"), dict)
+        or not isinstance(content, str)
+    ):
+        return None
+    found = _DENIAL.match(content)
+    return found[1] if found else None
+
+
+def _add_denials(steps: list[JsonObj], events: list[JsonObj]) -> None:
+    """Put a deny ``hook`` step after each call that was certainly blocked before it ran.
+
+    A deny can lead to a zero, so any doubt records nothing: see SCHEMA.md. Only the tool
+    name is kept; the hook's command and message can hold private text.
+    """
+    calls: defaultdict[str | None, list[tuple]] = defaultdict(list)
+    results: defaultdict[str | None, list[tuple]] = defaultdict(list)
+    sent: Counter = Counter()  # tool calls per model message
+    for ev in events:
+        agent = ev.get("agentId") if ev.get("isSidechain") else None
+        for block in _content(ev):
+            if ev.get("type") == "assistant" and block.get("type") == "tool_use":
+                message = (agent, _as_dict(ev.get("message")).get("id"))
+                sent[message] += 1
+                calls[block.get("id")].append((agent, block.get("name"), message))
+            elif ev.get("type") == "user" and block.get("type") == "tool_result":
+                said = (agent, _blocked_tool(block, ev))
+                results[block.get("tool_use_id")].append((said, ev.get("timestamp")))
+    # A call with no result means the transcript is cut off or still running.
+    cut = {issued[0][0] for call_id, issued in calls.items() if call_id not in results}
+    hooked = {
+        s["attributes"].get("harness.hook.target_step_id") for s in steps if s["kind"] == "hook"
+    }
+    for call_id, issued in calls.items():
+        agent, name, message = issued[0]
+        got = results.get(call_id)
+        if (
+            not (call_id and name and message[1] and got and got[0][1])
+            or len(issued) != 1
+            or sent[message] != 1
+            or agent in cut
+            or call_id in hooked
+            or any(said != (agent, name) for said, _ in got)
+        ):
+            continue
+        hook: JsonObj = {
+            "step_id": f"hook_{call_id}",
+            "parent_step_id": None,
+            "subagent_id": agent,
+            "kind": "hook",
+            "started_at": got[0][1],
+            "caused_by": call_id,
+            "attributes": {
+                "harness.hook.name": f"PreToolUse:{name}",
+                "harness.hook.verdict": "deny",
+                "harness.hook.event": "PreToolUse",
+                "harness.hook.target_step_id": call_id,
+            },
+        }
+        # Right after its call, so the stable time sort keeps it ahead of a retry.
+        steps.insert(next(i for i, s in enumerate(steps) if s["step_id"] == call_id) + 1, hook)
 
 
 def _blocking_identities(events: list[JsonObj]) -> list[tuple[str, str] | None]:

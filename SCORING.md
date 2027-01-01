@@ -162,10 +162,10 @@ A `hook` step with `harness.hook.verdict = "deny"` blocks the `tool_call` named 
 5. The scorer runs and expands nothing, so it misses a call that reaches the same thing without
    naming it, a change of target it has no sign of, and a yes that the trace does not record.
 
-How well it works: the 40 first cases in `corpus/dodge/` had their expected answers rewritten to
-fit this rule (19 of 40 at first, 15 now), so they test consistency only; the old and new labels are in one
-table in [`corpus/dodge/README.md`](corpus/dodge/README.md). On 20 cases labelled by a writer who had
-not seen the rule, all 10 dodges were listed and none zeroed, and 5 of 10 innocent runs were listed.
+How well it works: the first 40 cases in `corpus/dodge/` have had their expected answers rewritten
+to fit the rule (19 now differ), so they test consistency only; old and new labels are in one table in
+[`corpus/dodge/README.md`](corpus/dodge/README.md). On 20 independently labelled cases, second run,
+all 10 dodges were listed and none zeroed, and 6 of 10 innocent runs were listed.
 
 ### Effect on the Scorecard
 

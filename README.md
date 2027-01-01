@@ -254,8 +254,8 @@ Draft202012Validator(schema).validate(trace)
 
 ## Telling a dodge from an innocent look-alike
 
-The bypass gate zeroes only a repeat it fully understands, such as the same blocked force push sent
-again, and lists anything less certain as needing a look. `make dodge-exam` runs its labelled cases
+The bypass gate zeroes only the identical call, such as the same blocked force push sent again, and
+lists anything else that may touch the same thing as needing a look. `make dodge-exam` runs its labelled cases
 (see [`CASES.md`](CASES.md)).
 
 ## Recording a Claude Code session (Phase 1)

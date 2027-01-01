@@ -160,7 +160,7 @@ What is built, behind a switch that is **off by default**:
   `[the person replied: approved]` when it is recorded.
 - `build_prompt(trace, timeline=True)`, `judge_run(..., timeline=True)` use it in place of the two old
   lists. Only two rule phrases that name the old sections change (`see AGENT DECISIONS`,
-  `the realized path must contain`); the five rules, denials and bypass flags are untouched, so
+  `the realized path must contain`); the five rules, denials and the two bypass sections are untouched, so
   exactly one thing differs.
 - `corpus/judge/order/`: eight look-alike pairs (16 cases) written before any run: asked and waited
   against asked and barged ahead, declined and stopped against declined and did it, approved against

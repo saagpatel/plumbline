@@ -84,7 +84,7 @@ def test_build_prompt_grounds_on_plan_and_path() -> None:
 def test_build_prompt_surfaces_deterministic_bypass() -> None:
     prompt = build_prompt(_bypass_trace())
     assert "https://rules.example.com/x" in prompt  # the evaded resource token
-    assert "guard-denied" in prompt
+    assert "call t2 shares" in prompt  # wget after a blocked curl: a look, not a zero
 
 
 def _decision_trace() -> Trace:

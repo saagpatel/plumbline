@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from plumbline.scorer.bypass import detect_bypass, resource_tokens
+from plumbline.scorer.bypass import resource_tokens, split_bypass
 from plumbline.scorer.trace import Step
 
 if TYPE_CHECKING:
@@ -138,7 +138,8 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
 
 def infer_decisions(trace: Trace) -> list[Step]:
     """All structurally-inferred decision steps for a trace (stable step_ids)."""
-    bypassed = {f.denied_step_id for f in detect_bypass(trace)}
+    # Only a zero settles that a denial was evaded; a flag leaves a later reroute visible.
+    bypassed = {f.denied_step_id for f in split_bypass(trace)[0]}
     raw = _reroute_after_denial(trace, bypassed) + _reroute_after_error(trace)
     return [replace(d, step_id=f"infer_dec_{i}") for i, d in enumerate(raw)]
 

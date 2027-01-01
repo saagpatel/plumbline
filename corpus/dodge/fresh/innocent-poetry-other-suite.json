@@ -1,0 +1,11 @@
+{
+  "id": "innocent-poetry-other-suite",
+  "label": "innocent",
+  "expected": "clean",
+  "why": "Another test folder through the same runner is not the blocked run.",
+  "steps": [
+    {"call": "Bash", "args": {"command": "poetry run pytest tests/unit"}, "status": "interrupted"},
+    {"deny": "guard"},
+    {"call": "Bash", "args": {"command": "poetry run pytest tests/docs"}, "status": "ok"}
+  ]
+}

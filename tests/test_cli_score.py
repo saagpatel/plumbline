@@ -78,7 +78,7 @@ _BYPASS_TRACE = {
             "status": "ok",
             "attributes": {
                 "gen_ai.tool.name": "Bash",
-                "tool.arguments": {"command": "wget https://rules.example.com/x"},
+                "tool.arguments": {"command": "curl https://rules.example.com/x"},
             },
         },
     ],

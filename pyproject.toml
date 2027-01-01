@@ -50,12 +50,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S101", "PLR2004", "ANN", "INP001", "FBT"]
-"src/plumbline/scorer/commands.py" = [
-  "SIM905",  # the program tables are word lists, one split() each
-  "C901",    # the program tables are explicit branches, one per shell idiom
-  "PLR0911",
-  "PLR0912",
-]
+"src/plumbline/scorer/commands.py" = ["SIM905"]  # word tables, one split() each
 
 [tool.pytest.ini_options]
 addopts = "-q --cov=plumbline --cov-report=term-missing --cov-fail-under=80"

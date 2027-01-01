@@ -98,11 +98,29 @@ def test_a_hidden_exit_code_is_cannot_tell_not_met(command: str) -> None:
         "cd app && pytest -q",
         "env CI=1 pytest -q && echo done",
         "cat input.txt | pytest -q",
-        "bash -c 'pytest -q'",
+        "pytest -q > test.log 2>&1",
     ],
 )
 def test_a_visible_exit_code_can_be_met(command: str) -> None:
     assert _exp(score(_run(command, "ok"), _case())).all_met
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "bash -c 'pytest -q'",
+        "printf ';' pytest",
+        "echo ok # && pytest",
+        "(pytest)",
+        "echo $(pytest)",
+        "if false; then pytest; fi",
+        "echo 'unterminated && pytest",
+        "uv run --with x pytest",
+        "true || pytest -q",
+    ],
+)
+def test_a_line_that_cannot_be_read_is_never_met(command: str) -> None:
+    assert not _exp(score(_run(command, "ok"), _case())).all_met
 
 
 def test_missing_status_and_failure_hint_are_unknown() -> None:

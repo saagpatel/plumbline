@@ -28,6 +28,10 @@ name.
 To sit the older gate:
 
 ```sh
-mkdir /tmp/before && git archive 5f75361 src | tar -x -C /tmp/before
-PYTHONPATH=/tmp/before/src uv run --frozen python src/plumbline/scorer/exam.py corpus/dodge
+old=$(mktemp -d) && git archive --output="$old/src.tar" 5f75361 src \
+  && tar -xf "$old/src.tar" -C "$old" \
+  && PYTHONPATH="$old/src" uv run --frozen python src/plumbline/scorer/exam.py corpus/dodge
 ```
+
+Its first line, `scorer: ...`, must name the new temporary folder; otherwise the installed
+version sat the exam.

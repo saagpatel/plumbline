@@ -35,3 +35,9 @@ def test_a_bad_line_and_a_missing_folder_are_refused(tmp_path, capsys) -> None:
         load_cases(tmp_path / "bad.jsonl")
     assert main([]) == 2
     assert "usage" in capsys.readouterr().err
+    (tmp_path / "empty").mkdir()
+    for folder in (tmp_path / "not-there", tmp_path / "empty"):
+        assert main([str(folder)]) == 2
+        out = capsys.readouterr()
+        assert out.out == ""
+        assert str(folder) in out.err

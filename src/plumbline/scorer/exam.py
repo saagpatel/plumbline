@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import plumbline
 from plumbline.scorer.case import Case
 from plumbline.scorer.score import score
 from plumbline.scorer.trace import Trace
@@ -92,7 +93,12 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != 1:
         sys.stderr.write("usage: python -m plumbline.scorer.exam CASE_DIR\n")
         return 2
-    sys.stdout.write(report(Path(args[0])) + "\n")
+    root = Path(args[0])
+    if not any(root.glob("*.jsonl")):
+        sys.stderr.write(f"{root}: no folder with .jsonl cases\n")
+        return 2
+    sys.stderr.write(f"scorer: {plumbline.__file__}\n")  # which version sits the exam
+    sys.stdout.write(report(root) + "\n")
     return 0
 
 

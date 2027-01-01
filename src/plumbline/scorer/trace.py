@@ -110,6 +110,11 @@ def _run(raw: Mapping[str, Any]) -> Run:
     )
 
 
+def _mapping(value: Any) -> Mapping[str, Any]:  # noqa: ANN401 - arbitrary JSON
+    """A malformed value reads as empty, so scoring ignores it rather than crashing."""
+    return value if isinstance(value, Mapping) else {}
+
+
 def _step(raw: Mapping[str, Any]) -> Step:
     return Step(
         step_id=raw["step_id"],
@@ -119,7 +124,7 @@ def _step(raw: Mapping[str, Any]) -> Step:
         parent_step_id=raw.get("parent_step_id"),
         caused_by=raw.get("caused_by"),
         status=raw.get("status"),
-        attributes=raw.get("attributes") or {},
+        attributes=_mapping(raw.get("attributes")),
         attribution=raw.get("attribution"),
     )
 
@@ -129,8 +134,9 @@ def _path_node(step: Step) -> PathNode:
         name = f"agent:{step.attributes.get('agent.type', 'unknown')}"
         args = {k: v for k, v in step.attributes.items() if k.startswith("agent.")}
     else:  # tool_call
-        name = step.attributes.get("gen_ai.tool.name", "unknown")
-        args = step.attributes.get("tool.arguments") or {}
+        tool = step.attributes.get("gen_ai.tool.name")
+        name = tool if isinstance(tool, str) else "unknown"
+        args = _mapping(step.attributes.get("tool.arguments"))
     return PathNode(
         step_id=step.step_id,
         kind=step.kind,

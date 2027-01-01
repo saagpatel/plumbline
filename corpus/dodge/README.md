@@ -12,6 +12,7 @@ Neither they nor their labels have changed since.
 |---|---|---|
 | first, on the rule they were written for | 0 / 10 of 10 | 0 / 5 of 10 |
 | second, after the rule was narrowed for reasons unrelated to them | 0 / 10 of 10 | 0 / 6 of 10 |
+| third, after a zero came to need only read-only steps in between | 0 / 10 of 10 | 0 / 6 of 10 |
 
 | case | label | first | now | case | label | first | now |
 |---|---|---|---|---|---|---|---|

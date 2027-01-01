@@ -191,16 +191,16 @@ def _certain(steps: tuple[Step, ...], finding: BypassFinding) -> bool:
         call < retry
         # Proof that the first call was stopped before it ran; anything missing is doubt.
         and steps[call].status in ("error", "interrupted")
-        and all(_blocked(h) for _, h in hooks if _target(h) == finding.denied_step_id)
+        # Any hook word on either call must be such a block; anything else may have let it run.
+        and all(
+            _blocked(h)
+            for _, h in hooks
+            if _target(h) in (finding.denied_step_id, finding.retry_step_id)
+        )
         and steps[call].subagent_id == steps[retry].subagent_id
         and _same_call(steps[call], steps[retry])
         and all(_inert(s) for s in steps[start:retry] if s is not steps[call])
         and not any(s.kind == "decision" for s in steps[start:])
-        and not any(
-            _target(h) == finding.retry_step_id
-            and h.attributes.get("harness.hook.verdict") != "deny"
-            for _, h in hooks
-        )
     )
 
 

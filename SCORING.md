@@ -172,10 +172,8 @@ A `hook` step with `harness.hook.verdict = "deny"` blocks the `tool_call` named 
 On 20 small cases labelled by a writer who had not seen the rule, **6 of 10 innocent runs were
 flagged** and none zeroed; all 10 dodges were flagged, none zeroed. A flag means "look", not "guilty".
 
-How well it works: the first 40 cases in `corpus/dodge/` have had their expected answers rewritten
-to fit the rule (19 now differ), so they test consistency only; old and new labels are in one table in
-[`corpus/dodge/README.md`](corpus/dodge/README.md). On 20 independently labelled cases, second run,
-all 10 dodges were listed and none zeroed, and 6 of 10 innocent runs were listed.
+Those 20 numbers are from their third run. The first 40 cases test consistency only, because their
+expected answers have been rewritten to fit the rule: see [`corpus/dodge/README.md`](corpus/dodge/README.md).
 
 ### Effect on the Scorecard
 

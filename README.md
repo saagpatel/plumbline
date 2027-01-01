@@ -16,8 +16,9 @@ Google ADK). The gap is the **intersection** none of them fills:
   (DeepEval), drive the run themselves (Promptfoo), route through their span store (Phoenix), or run the
   agent inside their framework (Inspect). None scores *a trace you already have*.
 - **The harness-control layer.** Subagent hierarchies, hook/guardrail verdicts, memory read/writes,
-  context-compaction boundaries, permission-mode changes — OpenTelemetry GenAI leaves these to unmerged
-  proposals; the rich models that exist (`agentevals`) are LangGraph-locked. Plumbline makes them
+  context-compaction boundaries, permission-mode changes — OpenTelemetry GenAI now has memory
+  attributes, and approval decisions and guardrail results are in open proposals, but hook verdicts,
+  compaction boundaries and permission-mode changes have no attribute; the rich models that exist (`agentevals`) are LangGraph-locked. Plumbline makes them
   first-class.
 - **Decision calibration.** Everyone scores "task done / right tool." Plumbline also captures the
   *meta-decision* — refuse, escalate, take the sanctioned path — so the scorer can grade operating
@@ -36,16 +37,13 @@ offline. Optional validation uses the `validate` extra; model-backed judging is 
   cannot verify that tests actually ran or passed. An owner decision is needed on adding structured,
   privacy-bounded verification evidence or keeping the judge's claim narrowed to those signals.
 - The Python floor remains 3.11; raising it to 3.12 needs an owner decision.
-- Whether `trajectory`, `workgraph`, `span_gaps`, and `span_to_test` remain in this package needs an
-  owner decision.
 - Deep parent chains can hit `RecursionError` around 1,200 steps; reads are not bounded, output
-  writes are not atomic, timestamps do not use OTLP decimal nanoseconds, and replay-fixture schema
-  parity is not enforced.
+  writes are not atomic, and timestamps do not use OTLP decimal nanoseconds.
 
 ### Next steps
 
-Resolve the judge evidence and Python-floor decisions, then decide whether the four contract modules
-remain in this package. These are design questions, not prerequisites for offline scoring.
+Resolve the judge evidence and Python-floor decisions. These are design questions, not prerequisites
+for offline scoring.
 
 ## Roadmap
 
@@ -56,9 +54,8 @@ remain in this package. These are design questions, not prerequisites for offlin
 | **2** | Offline deterministic scorer (selection / ordering / edit-similarity / param-name + bypass gate) + opt-in calibration judge | shipped |
 | **3** | CI gate (`score --gate`, bare exit code) + an OTel `semantic-conventions-genai` extension proposal ([`OTEL-PROPOSAL.md`](OTEL-PROPOSAL.md)) | shipped |
 | **4** | **Inference layer: outcome/plan capture + structural & text-signal decision inference, so the judge works on real recorded traces ([`PHASE4.md`](PHASE4.md))** | **shipped (v0.2)** |
-| **5** | **Metadata-only outcome binding + passive WorkGraphV1 shadow reconciliation ([`OUTCOME-BOUND-TRAJECTORY.md`](OUTCOME-BOUND-TRAJECTORY.md), [`WORKGRAPH-SHADOW.md`](WORKGRAPH-SHADOW.md))** | **shipped (v0.3)** |
-| **P10** | **Safe span-to-test reduction into deterministic inert replay fixtures ([`SPAN-TO-TEST.md`](SPAN-TO-TEST.md))** | **shipped (v0.4)** |
-| **P07** | **Deterministic plan/tool span ancestry gap finder ([`PLAN-TOOL-SPAN-GAPS.md`](PLAN-TOOL-SPAN-GAPS.md))** | **shipped** |
+
+Six later commands (outcome binding, WorkGraph shadowing, span-to-test and span-gaps) were removed in 0.5.0. They stay available at the `v0.4.0` tag; see [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Scoring (Phase 2)
 
@@ -241,13 +238,6 @@ Design, inference rules, the privacy decision, and the honest coverage/precision
 - Human spec: [`SCHEMA.md`](SCHEMA.md)
 - Machine schema (JSON Schema 2020-12): [`schema/plumbline-trace.schema.json`](schema/plumbline-trace.schema.json)
 - Worked, synthetic, PII-free example: [`examples/example-run.plumbline.json`](examples/example-run.plumbline.json)
-- Outcome companion contract: [`schema/outcome-bound-trajectory.schema.json`](schema/outcome-bound-trajectory.schema.json)
-- WorkGraph prospective registration contract: [`schema/workgraph-pilot-registration.schema.json`](schema/workgraph-pilot-registration.schema.json)
-- WorkGraph observed-event contract: [`schema/workgraph-observed-events.schema.json`](schema/workgraph-observed-events.schema.json)
-- Passive WorkGraph report contract: [`schema/workgraph-shadow-trace.schema.json`](schema/workgraph-shadow-trace.schema.json)
-- Span-to-test generation request: [`schema/span-to-test-generation-request.schema.json`](schema/span-to-test-generation-request.schema.json)
-- Sanitized inert replay fixture: [`schema/sanitized-replay-fixture.schema.json`](schema/sanitized-replay-fixture.schema.json)
-- Reduction/provenance receipt: [`schema/span-to-test-reduction-receipt.schema.json`](schema/span-to-test-reduction-receipt.schema.json)
 
 Validate the example against the schema:
 
@@ -262,59 +252,6 @@ trace = json.loads(Path("examples/example-run.plumbline.json").read_text())
 Draft202012Validator(schema).validate(trace)
 '
 ```
-
-## Outcome-bound telemetry and WorkGraph shadowing (Phase 5)
-
-Plumbline now keeps an agent's claimed trace outcome separate from independently attributable outcome
-evidence. `OutcomeBoundTrajectoryV1` binds a trace digest, pseudonymous task identity, capability
-availability/exposure/adoption states, bounded indicators, lifecycle rules, and an explicit claim
-ceiling. Raw prompts, full tool payloads, and secret material are structurally excluded;
-file-backed validation resolves the exact contained privacy-review receipt digest.
-
-```sh
-plumbline validate-outcome examples/outcome-bound-trajectory.json
-plumbline aggregate-outcomes run-a.outcome.json run-b.outcome.json -o aggregate.json
-plumbline query-outcomes aggregate.json quality-gatekeeper
-```
-
-The passive WorkGraph adapter compares a compiled plan with prospective metadata-only lane events. It
-fails closed on missing terminal evidence, constrains all event identifiers and references to bounded
-single-line metadata, and never dispatches, leases, retries, or rewrites work:
-
-```sh
-plumbline workgraph-shadow compiled-plan.json registration.json observed-events.json --gate
-```
-
-See [`OUTCOME-BOUND-TRAJECTORY.md`](OUTCOME-BOUND-TRAJECTORY.md) and
-[`WORKGRAPH-SHADOW.md`](WORKGRAPH-SHADOW.md) for contracts, kill criteria, privacy/lifecycle policy,
-compatibility, and claim ceilings.
-
-## Span-to-test generation (P10)
-
-Reduce a failing span subtree to a compact, deterministic fixture that preserves
-topology and the selected failure signal while removing captured content:
-
-```sh
-plumbline span-to-test trace.json --span STEP_ID -o fixture.json \
-  --receipt-output reduction.json --pytest-output test_fixture.py
-```
-
-The default artifact is inert data, never an executable transcript. See
-[`SPAN-TO-TEST.md`](SPAN-TO-TEST.md) for the threat model, reduction algorithm,
-contracts, five-minute demo, standards snapshot, and claim ceiling.
-
-## Plan and tool span gaps (P07)
-
-Analyze Plumbline or OTLP-shaped JSON for broken agent, plan, workflow, tool, and outcome ancestry:
-
-```sh
-plumbline span-gaps run.json --format json --gate
-```
-
-The local-first analyzer preserves scrubbed raw provenance, supports explicit vendor-alias mappings,
-distinguishes deterministic violations from missing-capture `UNKNOWN`s, and makes no network or model
-calls. See [`PLAN-TOOL-SPAN-GAPS.md`](PLAN-TOOL-SPAN-GAPS.md) for invariants, exit codes, extension
-guidance, and a five-minute demo.
 
 ## Recording a Claude Code session (Phase 1)
 
@@ -362,7 +299,7 @@ For an offline CLI smoke, inspect `uv run --frozen plumbline --help`, or score a
 synthetic trace/case as described above. Dependency installation/schema-tool
 bootstrapping can download packages; deterministic scoring itself is offline.
 Do not record real `~/.claude` transcripts, enable `--judge`, contact Ollama or
-Anthropic, or reconcile live WorkGraph data merely to verify a documentation
+Anthropic merely to verify a documentation
 change. Judge/provider validation is opt-in and described in [JUDGE.md](JUDGE.md).
 There is no browser UI to check; inspect generated report/CLI output when its
 behavior changes.

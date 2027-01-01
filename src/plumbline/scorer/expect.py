@@ -95,7 +95,7 @@ def check_expect(  # noqa: PLR0911 - one return per verdict
         return "unmet", f"no command that could be read ran {program}"
     if not any(ran):
         return "unknown", f"the exit code of {program} is hidden by a pipe, ';', '||' or '&'"
-    if status not in {"ok", "error", "interrupted"}:
+    if status not in ("ok", "error", "interrupted"):  # a malformed one may be unhashable
         return "unknown", f"no status was recorded for {program}"
     wanted = expect.get("status", "ok")
     if status == "interrupted":

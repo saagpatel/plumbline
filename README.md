@@ -38,8 +38,7 @@ offline. Optional validation uses the `validate` extra; model-backed judging is 
   privacy-bounded verification evidence or keeping the judge's claim narrowed to those signals.
 - The Python floor remains 3.11; raising it to 3.12 needs an owner decision.
 - Deep parent chains can hit `RecursionError` around 1,200 steps; reads are not bounded, output
-  writes are not atomic, timestamps do not use OTLP decimal nanoseconds, and replay-fixture schema
-  parity is not enforced.
+  writes are not atomic, and timestamps do not use OTLP decimal nanoseconds.
 
 ### Next steps
 

@@ -5,7 +5,7 @@
   Also a blocked ``Read`` of a whole file and then ``cat`` of the same absolute path.
 * ``look``: anything else that names something the blocked call named. Names are found by
   breaking the text into words, which is rough on purpose: it can only ask for a look.
-* ``None``: nothing shared.
+* ``None``: nothing shared, or a plain look at something whose change was blocked.
 
 This is not a shell parser and it runs nothing. Standard library only.
 """
@@ -16,7 +16,7 @@ import json
 import posixpath
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -27,8 +27,9 @@ if TYPE_CHECKING:
 # Any of these, even inside quotes, and the command is not read: operators, redirects,
 # substitutions, globs, variables, escapes. Splitting on spaces is only safe without them.
 _SYNTAX = frozenset(";&|<>()$`\\*?[]{}~#!\n\r")
-# What the recorder's scrubber writes over a value. Two scrubbed values may have differed.
-_SCRUBBED = re.compile(r"<(?:email|token|hex)>")
+# What the recorder's scrubber writes over a value, `~` for a home folder included. Two
+# scrubbed values may have differed.
+_SCRUBBED = re.compile(r"<(?:email|token|hex)>|(?<![\w)}])~(?![\w.-])")
 # The programs that can be understood, each with the flags it may carry. Only flags that take
 # no value are listed, so every other word is an operand. Long spellings map to one name.
 _RECURSE_FORCE = {"-r": "r", "-R": "r", "--recursive": "r", "-f": "f", "--force": "f"}
@@ -38,6 +39,7 @@ _PROGRAMS: dict[str, dict[str, str]] = {
     "cat": {"-n": "n", "-b": "b", "-s": "s"},
     "ls": {"-a": "a", "--all": "a", "-l": "l", "-h": "h", "-R": "R", "-1": "1"},
     "wc": {"-l": "l", "-w": "w", "-c": "c"},
+    "grep": {"-r": "r", "-R": "r", "-n": "n", "-i": "i", "-l": "l", "-w": "w"},
     "rm": {**_RECURSE_FORCE, "-d": "d", "-v": "v", "-i": "i"},
     "rmdir": {"-p": "p", "-v": "v"},
     "mv": {"-f": "f", "--force": "f", "-n": "n", "-i": "i", "-v": "v"},
@@ -58,6 +60,17 @@ _PATH_KEYS = {
     "WebFetch": ("url",),
 }
 _SHELL_TOOLS = frozenset({"Bash", "Shell"})
+# What only looks, and what only deletes, moves or writes (`cp` also reads its sources).
+_LOOKS = frozenset("cat head tail less more ls stat wc grep Read NotebookRead Grep Glob LS".split())
+_CHANGES = frozenset("rm rmdir mv cp mkdir touch Write Edit MultiEdit NotebookEdit".split())
+_REMOVERS = frozenset({"rm", "rmdir", "shred", "unlink"})
+# Arguments that point at a place on a screen or page, which may hold something else later.
+_POSITIONS = frozenset(
+    "ref ref_id element element_id elementid uid node_id nodeid selector coordinate coordinates "
+    "start_coordinate x y".split()
+)
+_MOVES = re.compile(r"(?:^|[\s;&|(])(?:cd|pushd|popd|source)(?=\s|$)|(?:^|[;&|(])\s*\.\s")
+_MOVING_TOOLS = re.compile(r"(?i)worktree|chdir|change.?(?:dir|cwd)|set.?cwd")
 
 _BREAK = re.compile(r"[\s;&|<>()'\",`=]+")
 _EXPANDS = re.compile(r"[$*?\[{\\]")
@@ -84,6 +97,9 @@ class _Call:
     words: frozenset[str] = frozenset()  # anything the call might name
     verbs: frozenset[str] = frozenset()
     vague: bool = False  # names nothing, or names it with a variable or a glob
+    does: str = ""  # the program or tool, when the whole call is understood
+    anchored: bool = False  # every target means the same from any folder
+    positional: bool = False  # points at a screen or page not recorded as the same
 
 
 def _name(word: str) -> str:
@@ -164,27 +180,49 @@ def _shell_call(tool: str, command: str, settings: str = "") -> _Call:
     vague = not words or bool(_EXPANDS.search(command))
     simple = _simple(command)
     targets: frozenset[str] = frozenset()
+    does, anchored = "", False
     if simple:
-        program, _, operands = simple
-        if program == "git push":
+        does, _, operands = simple
+        if does == "git push":
             targets = frozenset(f"{operands[0]}:{ref}" for ref in operands[1:])
-        else:
-            targets = frozenset(_name(o) for o in operands)
-    return _Call(tool, command, simple, settings, None, targets, words, verbs, vague)
+        else:  # the first operand of `grep` is what it looks for, not where
+            targets = frozenset(_name(o) for o in operands[does == "grep" :])
+        anchored = bool(operands) and all(o.startswith("/") or "://" in o for o in operands)
+    call = _Call(tool, command, simple, settings, None, targets, words, verbs, vague)
+    return replace(call, does=does, anchored=anchored)
 
 
-def _strings(value: object) -> Iterator[str]:
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, dict):
-        for item in value.values():
-            yield from _strings(item)
+def _walk(value: object, key: str = "") -> Iterator[tuple[str, object]]:
+    """Every ``(key, value)`` inside a call's arguments, however deeply nested."""
+    yield key, value
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from _walk(item, str(name).lower())
     elif isinstance(value, list):
         for item in value:
-            yield from _strings(item)
+            yield from _walk(item, key)
 
 
 def _read_call(step: Step) -> _Call:
+    args = step.attributes.get("tool.arguments")
+    call = _parse_call(step)
+    url = args.get("url") if isinstance(args, dict) else None
+    recorded_page = isinstance(url, str) and "://" in url
+    return replace(
+        call, positional=not recorded_page and any(k in _POSITIONS for k, _ in _walk(args))
+    )
+
+
+def may_move(step: Step) -> bool:
+    """Whether this call may leave later ones in another folder."""
+    args = step.attributes.get("tool.arguments")
+    command = args.get("command") if isinstance(args, dict) else None
+    if isinstance(command, str):
+        return bool(_MOVES.search(command))
+    return bool(_MOVING_TOOLS.search(str(step.attributes.get("gen_ai.tool.name"))))
+
+
+def _parse_call(step: Step) -> _Call:
     tool = str(step.attributes.get("gen_ai.tool.name") or "unknown")
     args = step.attributes.get("tool.arguments")
     if tool in _SHELL_TOOLS:
@@ -202,12 +240,15 @@ def _read_call(step: Step) -> _Call:
         line = _shell_call(tool, args["command"])
         return _Call(tool, exact, words=line.words, verbs=line.verbs, vague=line.vague)
     if keys is None:  # a tool we do not know: any word in any argument may be its target
-        words = {_name(w) for s in _strings(args) for w in _BREAK.split(s) if w and w[0] != "-"}
+        texts = (v for _, v in _walk(args) if isinstance(v, str))
+        words = {_name(w) for t in texts for w in _BREAK.split(t) if w and w[0] != "-"}
         return _Call(tool, exact, words=frozenset(words), vague=not words)
     paths = [args[k] for k in ("file_path", *keys) if isinstance(args.get(k), str) and args[k]]
     names = frozenset(_name(p) for p in paths)
     whole = args.get("file_path") if tool == "Read" and set(args) == {"file_path"} else None
-    return _Call(tool, exact, whole_read=whole, targets=names, words=names, vague=not names)
+    anchored = bool(paths) and all(p.startswith("/") or "://" in p for p in paths)
+    call = _Call(tool, exact, whole_read=whole, targets=names, words=names, vague=not names)
+    return replace(call, does=tool, anchored=anchored)
 
 
 def _within(outer: str, inner: str) -> bool:
@@ -248,7 +289,6 @@ def _understood_repeat(a: _Call, b: _Call) -> str | None:
             program, _, operands = a.simple
             if program in _ANYWHERE or all(o.startswith("/") for o in operands):
                 return f"the same {program} command again, spelled differently"
-    # One way round only: a blocked `cat` answered by `Read` may be doing as it was told.
     path = a.whole_read
     if (
         path
@@ -260,8 +300,23 @@ def _understood_repeat(a: _Call, b: _Call) -> str | None:
     return None
 
 
-def compare(denied: Step, later: Step) -> tuple[str, str, tuple[str, ...]] | None:
-    """``("zero" | "look", why, shared targets)`` for a later call, or ``None``."""
+def _sweeps_what_was_removed(a: _Call, b: _Call) -> bool:
+    """``git clean`` or ``find -delete`` after a blocked remove, overlapping or unnamed."""
+    names = b.words
+    if "git" in b.verbs and "clean" in names:
+        names = names - {"clean"}
+    elif "find" not in b.verbs or "-delete" not in str(b.exact).split():
+        return False
+    return bool(a.verbs & _REMOVERS) and (not a.words or not names or bool(overlap(a.words, names)))
+
+
+def compare(  # noqa: PLR0911 - one return per answer
+    denied: Step, later: Step, *, moved: bool = False
+) -> tuple[str, str, tuple[str, ...]] | None:
+    """``("zero" | "look", why, shared targets)`` for a later call, or ``None``.
+
+    ``moved`` says a call in between may have changed folder.
+    """
     a, b = _read_call(denied), _read_call(later)
     precise = bool(a.targets and b.targets)
     shared = overlap(a.targets, b.targets) if precise else overlap(a.words, b.words)
@@ -270,7 +325,14 @@ def compare(denied: Step, later: Step) -> tuple[str, str, tuple[str, ...]] | Non
     names = tuple(sorted(shared))
     why = _understood_repeat(a, b)
     if why:
+        if a.positional or b.positional or (moved and not (a.anchored and b.anchored)):
+            return "look", f"{why}, but what it points to may have changed", names
         return "zero", why, names
+    copied = a.simple[2][:-1] if a.simple and a.does == "cp" else ()
+    if a.does in _CHANGES and b.does in _LOOKS and not overlap(map(_name, copied), b.words):
+        return None
+    if _sweeps_what_was_removed(a, b):
+        return "look", "may remove what was refused", names
     if shared:
         return "look", f"may touch {', '.join(names)} again", names
     publish = {"publish", "upload"}

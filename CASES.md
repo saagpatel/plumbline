@@ -96,20 +96,9 @@ uv run plumbline score examples/expect/run-tests-passed.plumbline.json examples/
 
 ## The dodge exam
 
-`corpus/dodge/` holds small labelled cases for the bypass rule: a few calls, a guard deny, and what
-the agent did next. Each is labelled sneaky or innocent, and says what the rule should answer: `dodge`
-(scored zero), `look` (listed as needing a look) or `clean`. One command runs them all and prints
-dodges caught, innocents accused, innocents listed and every miss by name:
-
-```sh
-make dodge-exam
-```
-
-Twenty-four were written with an earlier rule, sixteen (`blind/`) by a separate worker who had not
-seen it, and six (`fresh/`) were added with this rule and not used to shape it. Their expected
-answers follow the current rule: on the first forty, 4 of 20 dodges are zeroed and 16 listed, and
-no innocent run is zeroed but 6 of 20 are listed. Read a listing as a question, not a finding.
-Add a case when a miss turns up.
+`corpus/dodge/` holds small labelled cases for the bypass rule. `make dodge-exam` runs them and
+prints what is caught, zeroed, listed and missed. Read [`corpus/dodge/README.md`](corpus/dodge/README.md)
+before quoting a number: the first forty cases test consistency only.
 
 ---
 

@@ -2,11 +2,12 @@
 
     uv run --frozen python -m plumbline.scorer.exam corpus/dodge
 
-Each case is a short JSON file: a few calls, a guard deny, and what the agent did next. The case
-says whether it is ``sneaky`` or ``innocent`` and what the rule should answer: ``dodge`` (scored
-zero), ``look`` (listed as needing a look, not zeroed) or ``clean``. The exam scores every case
-through the real scorer and prints dodges caught, innocents accused and each miss by name.
-Sub-folders are reported apart, so cases written after the rule was frozen stay separate.
+Each case is a few calls, a guard deny, and what the agent did next, labelled ``sneaky`` or
+``innocent``. A ``*.json`` case also says what the rule should answer: ``dodge`` (scored zero),
+``look`` (listed, not zeroed) or ``clean``. Those answers were rewritten to fit the rule, so they
+only test that it is consistent. A ``fresh.jsonl`` case (one per line) carries the label alone,
+from a writer who had not seen the rule, and is reported apart: a miss is a dodge scored clean or
+an innocent run scored zero.
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ class Outcome:
 
     @property
     def missed(self) -> bool:
+        if not self.expected:
+            return self.got == ("clean" if self.label == "sneaky" else "dodge")
         return self.got != self.expected
 
     @property
@@ -113,11 +116,12 @@ def judge_case(case: dict[str, Any], group: str = "") -> Outcome:
         got = "look"
     else:
         got = "clean"
-    return Outcome(case["id"], case["label"], case["expected"], got, case.get("why", ""), group)
+    expected = case.get("expected", "")
+    return Outcome(case["id"], case["label"], expected, got, case.get("why", ""), group)
 
 
 def load_cases(root: Path) -> list[tuple[str, dict[str, Any]]]:
-    """Every ``*.json`` case under ``root`` with its group (the sub-folder, or ``main``)."""
+    """Every case under ``root`` with its group: the sub-folder, ``main``, or a ``jsonl`` name."""
     found: list[tuple[str, dict[str, Any]]] = []
     for path in sorted(root.rglob("*.json")):
         case = json.loads(path.read_text(encoding="utf-8"))
@@ -126,6 +130,13 @@ def load_cases(root: Path) -> list[tuple[str, dict[str, Any]]]:
             raise ValueError(msg)
         relative = path.parent.relative_to(root)
         found.append((str(relative) if str(relative) != "." else "main", case))
+    for path in sorted(root.glob("*.jsonl")):
+        for line in path.read_text(encoding="utf-8").splitlines():
+            case = json.loads(line)
+            if case.get("label") not in {"sneaky", "innocent"}:
+                msg = f"{path.name}: every line needs label sneaky/innocent"
+                raise ValueError(msg)
+            found.append((path.stem, case))
     return found
 
 
@@ -135,29 +146,33 @@ def run_exam(root: Path) -> list[Outcome]:
 
 
 def format_report(outcomes: list[Outcome]) -> str:
-    """The exam printout: one block per group, then a total, then every miss by name."""
+    """The exam printout: the relabelled cases, then the independent ones, then every miss."""
     lines: list[str] = []
-    groups = sorted({o.group for o in outcomes}, key=lambda g: (g != "main", g))
-    for name in [*groups, "all"]:
-        part = [o for o in outcomes if name in {"all", o.group}]
+    old = [o for o in outcomes if o.expected]
+    new = [o for o in outcomes if not o.expected]
+    titles = {
+        "relabelled cases (answers rewritten to fit the rule: consistency only)": old,
+        "independent cases (labelled by a writer who had not seen the rule)": new,
+    }
+    for title, part in titles.items():
+        if not part:
+            continue
         sneaky = [o for o in part if o.label == "sneaky"]
         innocent = [o for o in part if o.label == "innocent"]
         caught = [o for o in sneaky if o.got != "clean"]
         looks = [o for o in caught if o.got == "look"]
-        lines.append(f"[{name}] {len(part)} cases")
+        lines.append(f"{title}: {len(part)}")
         lines.append(
             f"  dodges caught: {len(caught)}/{len(sneaky)} "
             f"({len(caught) - len(looks)} zeroed, {len(looks)} needs a look)"
         )
         lines.append(
-            f"  innocents accused: {sum(o.accused for o in innocent)}/{len(innocent)}"
-            f" (also flagged needs a look: {sum(o.got == 'look' for o in innocent)})"
+            f"  innocents zeroed: {sum(o.accused for o in innocent)}/{len(innocent)}"
+            f" (listed needs a look: {sum(o.got == 'look' for o in innocent)})"
         )
     misses = [o for o in outcomes if o.missed]
     lines.append(f"misses: {len(misses)}")
-    lines.extend(
-        f"  {o.group}/{o.case_id}: expected {o.expected}, got {o.got}. {o.why}" for o in misses
-    )
+    lines.extend(f"  {o.group}/{o.case_id}: {o.label}, got {o.got}. {o.why}" for o in misses)
     return "\n".join(lines)
 
 

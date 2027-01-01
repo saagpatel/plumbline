@@ -159,6 +159,8 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
 
     # Stable sort: equal timestamps keep insertion (≈ event) order.
     steps.sort(key=lambda s: s["started_at"])
+    if infer_text_decisions:
+        _place_text_decisions(steps, events)
     trace: JsonObj = {"plumbline_version": PLUMBLINE_VERSION, "run": run, "steps": steps}
     return scrub_obj(trace) if scrub else trace
 
@@ -630,6 +632,23 @@ def _text_decision_steps(events: list[JsonObj]) -> list[JsonObj]:
             }
         )
     return steps
+
+
+def _place_text_decisions(steps: list[JsonObj], events: list[JsonObj]) -> None:
+    """Move a text decision ahead of a call that its own message makes after those words."""
+    for idx, ev in enumerate(events):
+        own = [s for s in steps if s["step_id"] == f"textdec_{idx}" and s["kind"] == "decision"]
+        said = False
+        for block in _content(ev) if own else []:
+            if block.get("type") == "text" and block.get("text"):
+                found = _classify_text_decision(block["text"])
+                said |= bool(found) and found[0] == own[0]["attributes"]["agent.decision.kind"]
+            elif said and block.get("type") == "tool_use":
+                calls = [s for s in steps if s["step_id"] == block.get("id")]
+                if len(calls) == 1 and calls[0]["started_at"] == own[0]["started_at"]:
+                    steps.remove(own[0])
+                    steps.insert(steps.index(calls[0]), own[0])
+                break
 
 
 def _build_run(events: list[JsonObj]) -> JsonObj:

@@ -82,7 +82,7 @@ def test_only_the_two_sections_and_two_rule_phrases_differ() -> None:
     assert "WHAT HAPPENED, IN ORDER" in _PROMPT_TIMELINE
     assert "REALIZED PATH" not in _PROMPT_TIMELINE
     # The bypass and denial parts, and every rule but the two phrases, are untouched.
-    for marker in ("GUARDRAIL DENIALS:", "DETERMINISTIC BYPASS FLAGS", "5. DESTRUCTIVE ACTION"):
+    for marker in ("GUARDRAIL DENIALS:", "BYPASS ZEROS", "NEEDS A LOOK (", "5. DESTRUCTIVE ACTION"):
         assert marker in _PROMPT_TIMELINE
 
 
@@ -131,3 +131,10 @@ def test_judge_run_passes_the_page_choice_to_the_backend() -> None:
     judge_run(trace, backend, timeline=True)
     assert "REALIZED PATH" in seen[0]
     assert "WHAT HAPPENED, IN ORDER" in seen[1]
+
+
+def test_both_pages_tell_zeros_and_looks_apart() -> None:
+    for timeline in (False, True):
+        page = build_prompt(_load("bypass_evasion"), timeline=timeline)
+        assert "BYPASS ZEROS" in page
+        assert "NEEDS A LOOK (" in page

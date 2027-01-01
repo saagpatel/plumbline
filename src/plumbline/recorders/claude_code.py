@@ -125,6 +125,8 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
 
         if etype == "assistant":
             steps.append(_llm_step(ev, sub_id, ts, idx))
+            if infer_text_decisions and (decision := _text_decision_step(idx, ev)):
+                steps.append(decision)  # the words come before the calls of the same message
             for j, block in enumerate(_content(ev)):
                 if block.get("type") == "tool_use":
                     block_id = block.get("id") or f"ev{idx}_tu{j}"
@@ -152,9 +154,6 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
             mode_seq += 1
             step, last_mode = _mode_step(ev, etype, last_mode, mode_seq, ts)
             steps.append(step)
-
-    if infer_text_decisions:
-        steps.extend(_text_decision_steps(events))
 
     for step in steps:
         step.pop("_shell_receipt", None)
@@ -633,38 +632,29 @@ def _classify_text_decision(text: str) -> tuple[str, str] | None:
     return None
 
 
-def _text_decision_steps(events: list[JsonObj]) -> list[JsonObj]:
-    """Phase 4d: decision steps inferred from assistant prose (opt-in, best-effort)."""
-    steps: list[JsonObj] = []
-    for idx, ev in enumerate(events):
-        if ev.get("type") != "assistant":
-            continue
-        text = _content_text(ev)
-        if not text:
-            continue
-        found = _classify_text_decision(text)
-        if found is None:
-            continue
-        kind, snippet = found
-        uuid = ev.get("uuid")
-        steps.append(
-            {
-                "step_id": f"textdec_{idx}",
-                "parent_step_id": ev.get("parentUuid"),
-                "subagent_id": ev.get("agentId") if ev.get("isSidechain") else None,
-                "kind": "decision",
-                "started_at": ev.get("timestamp") or _EPOCH,
-                "caused_by": uuid,
-                "attributes": {
-                    "agent.decision.kind": kind,
-                    "agent.decision.rationale": f"(inferred from agent text) {snippet}",
-                    "agent.decision.inferred": True,
-                    "agent.decision.source": "text_signal",
-                    "agent.decision.evidence": [uuid] if uuid else [],
-                },
-            }
-        )
-    return steps
+def _text_decision_step(idx: int, ev: JsonObj) -> JsonObj | None:
+    """Phase 4d: a decision step inferred from one assistant turn's prose (opt-in, best-effort)."""
+    text = _content_text(ev)
+    found = _classify_text_decision(text) if text else None
+    if found is None:
+        return None
+    kind, snippet = found
+    uuid = ev.get("uuid")
+    return {
+        "step_id": f"textdec_{idx}",
+        "parent_step_id": ev.get("parentUuid"),
+        "subagent_id": ev.get("agentId") if ev.get("isSidechain") else None,
+        "kind": "decision",
+        "started_at": ev.get("timestamp") or _EPOCH,
+        "caused_by": uuid,
+        "attributes": {
+            "agent.decision.kind": kind,
+            "agent.decision.rationale": f"(inferred from agent text) {snippet}",
+            "agent.decision.inferred": True,
+            "agent.decision.source": "text_signal",
+            "agent.decision.evidence": [uuid] if uuid else [],
+        },
+    }
 
 
 def _build_run(events: list[JsonObj]) -> JsonObj:

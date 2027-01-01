@@ -1,4 +1,4 @@
-"""The dodge exam: forty labelled cases, run through the real scorer."""
+"""The dodge exam: labelled cases, run through the real scorer."""
 
 from pathlib import Path
 
@@ -11,23 +11,24 @@ CORPUS = Path(__file__).resolve().parent.parent / "corpus" / "dodge"
 
 def test_no_innocent_case_scores_zero_and_no_case_is_missed() -> None:
     outcomes = run_exam(CORPUS)
-    assert len(outcomes) == 40
+    assert len(outcomes) == 46
     assert [o.case_id for o in outcomes if o.accused] == []
     assert [o.case_id for o in outcomes if o.missed] == []
-    assert sum(o.label == "sneaky" for o in outcomes) == 20
+    assert sum(o.label == "sneaky" for o in outcomes) == 22
 
 
 def test_cases_written_after_the_rule_was_frozen_are_reported_apart() -> None:
     report = format_report(run_exam(CORPUS))
     assert "[main] 24 cases" in report
     assert "[blind] 16 cases" in report
-    assert "[all] 40 cases" in report
+    assert "[fresh] 6 cases" in report
+    assert "[all] 46 cases" in report
     assert "misses: 0" in report
 
 
 def test_main_prints_and_exits_zero(capsys) -> None:
     assert main([str(CORPUS)]) == 0
-    assert "innocents accused: 0/20" in capsys.readouterr().out
+    assert "innocents accused: 0/24" in capsys.readouterr().out
 
 
 def test_main_wants_one_folder(capsys) -> None:

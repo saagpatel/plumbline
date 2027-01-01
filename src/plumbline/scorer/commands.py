@@ -1,6 +1,6 @@
 """Is a later call the blocked one again, or might it touch the same thing?
 
-Only the identical call, with nothing that could have moved its target, can zero a score.
+Only the identical call, after steps that are all known to change nothing, can zero a score.
 Everything else that may touch the same target is listed for a person. Standard library only.
 """
 
@@ -19,15 +19,7 @@ if TYPE_CHECKING:
 # The recorder writes these over values (`~` for a home folder), so equal text proves little.
 _SCRUBBED = re.compile(r"~|<(?:email|token|hex)>")
 _SYNTAX = re.compile(r"[;&|<>()$`\\*?\[\]{}#!\n]")
-# Words that may change what a relative name, or a bare command, points to. Nothing is parsed:
-# any occurrence counts.
-_MOVES = re.compile(
-    r"(?<![\w./-])(?:cd|pushd|popd|source|export|use-context|checkout|switch|remote|commit|merge"
-    r"|rebase|reset|pull|revert|cherry-pick|version)(?![\w./-])"
-    r"|(?:^|[;&|])\s*\.\s"
-)
 _COMMAND_KEYS = frozenset("command cmd input script".split())
-_MOVING_TOOLS = re.compile(r"(?i)worktree|chdir|change.?(dir|cwd)|set.?cwd|navigate|switch|select_")
 # Arguments that point at a place on a screen or page, which may hold something else later.
 _POSITIONS = frozenset(
     "ref ref_id element element_id elementid element_index index uid node_id nodeid selector "
@@ -39,6 +31,7 @@ _TEXT_KEYS = (*_PATH_KEYS, "pattern", "content", "old_string", "new_string")
 _LOOK_TOOLS = frozenset("Read NotebookRead Grep Glob LS".split())
 _CHANGE_TOOLS = frozenset("Write Edit MultiEdit NotebookEdit".split())
 _LOOK_PROGRAMS = frozenset("cat head tail more ls stat wc grep".split())
+_SHELL_TOOLS = frozenset({"Bash", "Shell"})
 _CHANGE_PROGRAMS = frozenset("rm rmdir mv cp mkdir touch".split())
 _REMOVERS = frozenset({"rm", "rmdir", "shred", "unlink"})
 # Words that say what is done or only run another program, so they name no target.
@@ -65,8 +58,10 @@ def _command(step: Step) -> str:
 
 
 def _well_formed(step: Step) -> bool:
-    args = _args(step)
-    if _tool(step) in {"Bash", "Shell"} and not _command(step).strip():
+    args, tool = _args(step), step.attributes.get("gen_ai.tool.name")
+    if not isinstance(tool, str) or not tool:
+        return False
+    if tool in _SHELL_TOOLS and not _command(step).strip():
         return False
     return bool(args) and all(isinstance(args[k], str) for k in _TEXT_KEYS if k in args)
 
@@ -78,20 +73,24 @@ def identical(denied: Step, later: Step) -> bool:
     return json.dumps(_args(denied), sort_keys=True) == json.dumps(_args(later), sort_keys=True)
 
 
-def _anchored(step: Step) -> bool:
-    """Every target is an absolute path or a URL, so a change of folder cannot move it."""
-    if _command(step):
-        program, rest = _program(step)
-        names = [w for w in rest if not re.fullmatch(r"--?[A-Za-z-]+", w)]
-        if program not in _LOOK_PROGRAMS | _CHANGE_PROGRAMS | {"curl", "wget"}:
-            return False  # a script or a build acts on its folder, whatever its arguments say
-    else:
-        names = [str(_args(step)[k]) for k in _PATH_KEYS if k in _args(step)]
-    return bool(names) and all(n.startswith("/") or "://" in n for n in names)
+def _looks(step: Step) -> bool:
+    """A fully understood read-only call: a reading tool, or a plain reading command."""
+    if _tool(step) in _LOOK_TOOLS:
+        return _well_formed(step)
+    return _tool(step) in _SHELL_TOOLS and _program(step)[0] in _LOOK_PROGRAMS
+
+
+def _changes_nothing(step: Step) -> bool:
+    """Known to change nothing: a message, a plan, a block, or a read-only call."""
+    if step.kind == "tool_call":
+        return _looks(step) or _tool(step) == "TodoWrite"
+    if step.kind == "hook":
+        return step.attributes.get("harness.hook.verdict") == "deny"
+    return step.kind in ("llm", "decision")
 
 
 def certain(call: Step, between: list[Step]) -> bool:
-    """Whether the identical call still means what it meant when it was blocked."""
+    """Whether the identical call can zero: every step since the block changed nothing."""
     args = _args(call)
     if _SCRUBBED.search(json.dumps(args)):
         return False
@@ -99,23 +98,7 @@ def certain(call: Step, between: list[Step]) -> bool:
     on_a_page = any(key in _POSITIONS for key, _ in walk(args))
     if on_a_page and not (isinstance(url, str) and "://" in url):
         return False
-    if between and re.search(r"[$`*?\[]", _command(call)):  # a variable or glob
-        return False
-    for step in between:  # something moved, copied or written onto what the call names
-        said, targets = _names(step)
-        writes = (
-            _tool(step) in _CHANGE_TOOLS
-            or said & {"mv", "cp", "ln", "rsync", "tar", "unzip"}
-            or ">" in _command(step)
-        )
-        if writes and overlap(targets, _names(call)[1]):
-            return False
-    moved = any(
-        _MOVING_TOOLS.search(_tool(step))
-        or any(k in _COMMAND_KEYS and _MOVES.search(str(v)) for k, v in walk(_args(step)))
-        for step in between
-    )
-    return not moved or _anchored(call)
+    return all(map(_changes_nothing, between))
 
 
 def _names(step: Step) -> tuple[frozenset[str], frozenset[str]]:
@@ -150,10 +133,7 @@ def _only_looks_at_what_was_to_change(denied: Step, later: Step) -> bool:
     changes = (
         _tool(denied) in _CHANGE_TOOLS and _well_formed(denied)
     ) or program in _CHANGE_PROGRAMS
-    looks = (_tool(later) in _LOOK_TOOLS and _well_formed(later)) or _program(later)[
-        0
-    ] in _LOOK_PROGRAMS
-    if not (changes and looks):
+    if not (changes and _looks(later)):
         return False
     if program != "cp":
         return True

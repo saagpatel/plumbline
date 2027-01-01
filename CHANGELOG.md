@@ -14,7 +14,12 @@ populates existing schema fields and did not change the schema.
   `span_to_test`, `span_gaps`), eight JSON schemas, three examples, four guides and their tests.
 - The last version that still has all of them is tag `v0.4.0`. Install or read it from that tag if you
   rely on one of the six commands.
-- The trace schema, the recorder, the scorer and the judge are unchanged.
+- The trace schema, the recorder and the judge are unchanged.
+
+### Changed
+
+- The bypass gate zeroes only an identical repeat after steps that change nothing. Other repeats are
+  listed in `needs_look`. A malformed tool name or arguments no longer crash `score`.
 
 ## 0.4.0
 

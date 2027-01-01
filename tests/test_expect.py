@@ -6,6 +6,7 @@ import pytest
 
 from plumbline.cli import main
 from plumbline.scorer.case import Case
+from plumbline.scorer.expect import check_expect
 from plumbline.scorer.score import ExpectResult, Scorecard, score
 from plumbline.scorer.trace import Trace
 
@@ -192,3 +193,9 @@ def test_bad_expect_is_refused(expect) -> None:
 def test_gate_fails_on_an_unmet_expect(run: str, code: int) -> None:
     trace = EXAMPLES / f"{run}.plumbline.json"
     assert main(["score", str(trace), str(EXAMPLES / "case.json"), "--gate"]) == code
+
+
+@pytest.mark.parametrize("status", [5, ["ok"], {"a": 1}, None])
+def test_a_malformed_status_is_unknown_and_never_crashes(status) -> None:
+    verdict, _ = check_expect("Bash", {"command": "pytest"}, status, {"runs": "pytest"})
+    assert verdict == "unknown"

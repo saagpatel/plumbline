@@ -136,6 +136,8 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
             results = [block for block in _content(ev) if block.get("type") == "tool_result"]
             unassigned_exit = _unassigned_exit(tool_steps, results, ev)
             for block in results:
+                if denial := _pretooluse_denial(tool_steps, block, ts):
+                    steps.append(denial)
                 _merge_result(
                     tool_steps,
                     block,
@@ -444,6 +446,39 @@ def _merge_result(
             step["attributes"]["agent.model"] = result["resolvedModel"]
         if result.get("totalTokens") is not None:
             step["attributes"]["agent.total_tokens"] = result["totalTokens"]
+
+
+_PRETOOLUSE_DENIAL = re.compile(r"^PreToolUse:([^\s:]+) hook error:")
+
+
+def _pretooluse_denial(tool_steps: dict[str, JsonObj], block: JsonObj, ts: str) -> JsonObj | None:
+    """A ``hook`` deny step for a call that a PreToolUse hook blocked.
+
+    Claude Code does not save a separate record for this. The blocked call's result is an
+    error whose text begins ``PreToolUse:<Tool> hook error:``, followed by the hook's command
+    and message. Only the tool name is kept; the hook's command and message can hold private text.
+    """
+    content = block.get("content")
+    if isinstance(content, list):
+        content = " ".join(str(_as_dict(part).get("text", "")) for part in content)
+    found = _PRETOOLUSE_DENIAL.match(content) if isinstance(content, str) else None
+    target = tool_steps.get(block.get("tool_use_id", ""))
+    if not block.get("is_error") or found is None or target is None:
+        return None
+    step: JsonObj = {
+        "step_id": f"hook_{target['step_id']}",
+        "kind": "hook",
+        "started_at": ts,
+        "subagent_id": target.get("subagent_id"),
+        "caused_by": target["step_id"],
+        "attributes": {
+            "harness.hook.name": f"PreToolUse:{found.group(1)}",
+            "harness.hook.verdict": "deny",
+            "harness.hook.event": "PreToolUse",
+            "harness.hook.target_step_id": target["step_id"],
+        },
+    }
+    return step
 
 
 def _blocking_identities(events: list[JsonObj]) -> list[tuple[str, str] | None]:

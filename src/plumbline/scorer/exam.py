@@ -35,6 +35,7 @@ def build_trace(case: dict[str, Any]) -> Trace:
         elif "deny" in item:
             attributes = {
                 "harness.hook.verdict": "deny",
+                "harness.hook.event": "PreToolUse",  # a case's deny stops the call before it runs
                 "harness.hook.target_step_id": call,
             }
             step |= {"kind": "hook", "caused_by": call}

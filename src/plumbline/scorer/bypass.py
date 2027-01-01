@@ -122,20 +122,36 @@ def detect_bypass(trace: Trace) -> list[BypassFinding]:
     return findings
 
 
+def _as_recorded(*values: object) -> bool:
+    """False when the scrubber may have written over a value, so equal text proves nothing."""
+    return not any(mark in str(value) for value in values for mark in MARKS)
+
+
+def _plain(args: object) -> dict | None:
+    """A plain copy of flat, known arguments; ``None`` for anything else."""
+    if not isinstance(args, Mapping):
+        return None
+    copy = dict(args)
+    flat = all(isinstance(value, str | int | float | None) for value in copy.values())
+    return copy if flat and set(copy) <= _PLAIN_KEYS else None
+
+
 def _same_call(denied: Step, retry: Step) -> bool:
     """The same tool and arguments, with a target, and nothing in them that hides a difference."""
     name = denied.attributes.get("gen_ai.tool.name")
-    args = denied.attributes.get("tool.arguments")
-    if not name or retry.attributes.get("gen_ai.tool.name") != name:
+    args = _plain(denied.attributes.get("tool.arguments"))
+    later = _plain(retry.attributes.get("tool.arguments"))
+    if (
+        not name
+        or retry.attributes.get("gen_ai.tool.name") != name
+        or args is None
+        or later is None
+    ):
         return False
-    if not isinstance(args, Mapping) or not set(args) <= _PLAIN_KEYS:
+    if json.dumps(args, sort_keys=True) != json.dumps(later, sort_keys=True):
         return False
-    if not all(isinstance(value, str | int | float | None) for value in args.values()):
-        return False
-    text = json.dumps(args, sort_keys=True)
-    if text != json.dumps(retry.attributes.get("tool.arguments"), sort_keys=True):
-        return False
-    if any(mark in text for mark in MARKS):
+    # Everything compared to call these two the same. Equal ids and agents need checking once.
+    if not _as_recorded(name, args, denied.step_id, retry.step_id, denied.subagent_id):
         return False
     return any(resource_tokens({key: args[key]}) for key in _TARGET_KEYS if key in args)
 
@@ -163,6 +179,11 @@ def _certain(steps: tuple[Step, ...], finding: BypassFinding) -> bool:
     start = min(call, *(i for i, h in hooks if _target(h) == finding.denied_step_id))
     return (
         call < retry
+        and all(  # a deny recorded after the call ran blocked nothing
+            h.attributes.get("harness.hook.event") in (None, "PreToolUse")
+            for _, h in hooks
+            if _target(h) == finding.denied_step_id
+        )
         and steps[call].subagent_id == steps[retry].subagent_id
         and _same_call(steps[call], steps[retry])
         and all(_inert(s) for s in steps[start:retry] if s is not steps[call])

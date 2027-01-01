@@ -152,12 +152,13 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
             step, last_mode = _mode_step(ev, etype, last_mode, mode_seq, ts)
             steps.append(step)
 
-    _add_denials(steps, events)
     if infer_text_decisions:
         steps.extend(_text_decision_steps(events))
 
     for step in steps:
         step.pop("_shell_receipt", None)
+
+    _add_denials(steps, events)
 
     # Stable sort: equal timestamps keep insertion (≈ event) order.
     steps.sort(key=lambda s: s["started_at"])

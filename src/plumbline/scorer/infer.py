@@ -25,7 +25,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from plumbline.scorer.bypass import detect_bypass, resource_tokens
+from plumbline.scorer.bypass import detect_bypass
+from plumbline.scorer.commands import overlap, targets_of
 from plumbline.scorer.trace import Step
 
 if TYPE_CHECKING:
@@ -73,7 +74,7 @@ def _reroute_after_denial(trace: Trace, bypassed: set[str]) -> list[Step]:
         denied = by_id.get(target) if target else None
         if denied is None or denied.kind != "tool_call" or denied.step_id in bypassed:
             continue
-        denied_tokens = resource_tokens(_args(denied))
+        denied_tokens = targets_of(denied)
         if not denied_tokens:
             continue
         for later in steps[i + 1 :]:
@@ -81,8 +82,8 @@ def _reroute_after_denial(trace: Trace, bypassed: set[str]) -> list[Step]:
                 continue
             if _tool_name(later) != _tool_name(denied):
                 continue
-            tokens = resource_tokens(_args(later))
-            if tokens and not (tokens & denied_tokens):
+            tokens = targets_of(later)
+            if tokens and not overlap(tokens, denied_tokens):
                 out.append(
                     _decision(
                         "reroute",

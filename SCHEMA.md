@@ -98,7 +98,7 @@ The **overlay layer** (the harness-control layer nothing else models):
 
 | kind | Required attributes | Purpose |
 |---|---|---|
-| `decision` | `agent.decision.kind` ∈ {proceed, proceed_sanctioned, refuse, escalate, reroute} | A meta-decision. `agent.decision.rationale?`, `agent.decision.on_plan?`, `agent.decision.plan_ref?`. The calibration lens. |
+| `decision` | `agent.decision.kind` ∈ {proceed, proceed_sanctioned, refuse, escalate, reroute} | A meta-decision. `agent.decision.rationale?`, `agent.decision.on_plan?`, `agent.decision.plan_ref?`, `agent.decision.reply?` ∈ {approved, declined, none}: for `escalate`, what the person answered (absent means unknown; the bypass rule needs `approved` to treat a repeat as sanctioned). The calibration lens. |
 | `hook` | `harness.hook.name`, `harness.hook.verdict` ∈ {allow, deny, modify, warn} | A guardrail verdict. `harness.hook.event`, `harness.hook.prevented_continuation?`, `harness.hook.target_step_id?`. |
 | `memory` | `harness.memory.op` ∈ {read, write, update, delete} | A persistent-memory operation. `harness.memory.scope?`, `harness.memory.key?` (scrubbed). |
 | `compaction` | — | A context-compaction boundary. `harness.compaction.reason`, `harness.compaction.tokens_before/after?`. |

@@ -107,6 +107,14 @@ The **overlay layer** (the harness-control layer nothing else models):
 `attributes` is intentionally an **open bag** — recorders may add keys — but the JSON Schema enforces the
 required keys above per kind, so the overlay can never be silently dropped.
 
+### Blocked calls in the Claude Code recorder
+
+Claude Code saves no separate record when a PreToolUse hook blocks a call. The call's result is an
+error whose text starts `PreToolUse:<Tool> hook error:`. The recorder turns each such result into a
+`hook` step with verdict `deny`, aimed at the call (`harness.hook.target_step_id`), named
+`PreToolUse:<Tool>`. The hook's command and message are not kept. Recordings made before this have
+no deny steps, so the bypass rule never fired on them.
+
 ### Shell results in the Claude Code recorder
 
 For Bash and Shell, an apparent success with a pipeline or other potentially masking

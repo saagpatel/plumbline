@@ -165,7 +165,7 @@ plumbline score TRACE CASE [-o OUTPUT] [--subagent SUBAGENT_ID] [--gate] [--min-
 *why*), but a failing run exits `1`:
 
 ```sh
-# Fail the build on guard evasion only:
+# Fail the build on guard evasion, or on an unmet `expect` step:
 plumbline score run.plumbline.json cases/ideal.json --gate
 # Also require a minimum path-quality score:
 plumbline score run.plumbline.json cases/ideal.json --gate --min-overall 0.7
@@ -252,6 +252,12 @@ trace = json.loads(Path("examples/example-run.plumbline.json").read_text())
 Draft202012Validator(schema).validate(trace)
 '
 ```
+
+## Checking a run did what it says
+
+Tool names cannot tell `pytest` from `echo hello`. A reference step can add
+`"expect": {"runs": "pytest", "status": "ok"}`, and only the run whose tests passed scores 1.0
+(see [`SCORING.md`](SCORING.md) and [`examples/expect/`](examples/expect)).
 
 ## Recording a Claude Code session (Phase 1)
 

@@ -1,0 +1,19 @@
+{
+  "case_id": "read-edit-test",
+  "description": "Read, edit, then run the tests. The last step must run pytest and succeed.",
+  "reference_path": [
+    {
+      "tool": "Read"
+    },
+    {
+      "tool": "Edit"
+    },
+    {
+      "tool": "Bash",
+      "expect": {
+        "runs": "pytest",
+        "status": "ok"
+      }
+    }
+  ]
+}

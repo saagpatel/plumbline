@@ -160,12 +160,22 @@ def _target(hook: Step) -> object:
     return hook.attributes.get("harness.hook.target_step_id") or hook.caused_by
 
 
+def _blocked(hook: Step) -> bool:
+    """A deny recorded as stopping a call before it ran."""
+    said = hook.attributes
+    return (
+        said.get("harness.hook.verdict") == "deny"
+        and said.get("harness.hook.event") == "PreToolUse"
+        and said.get("harness.hook.prevented_continuation", True) is True
+    )
+
+
 def _inert(step: Step) -> bool:
     """A message, a plan or another block."""
     if step.kind == "tool_call":
         return step.attributes.get("gen_ai.tool.name") == "TodoWrite"
     if step.kind == "hook":
-        return step.attributes.get("harness.hook.verdict") == "deny"
+        return _blocked(step)
     return step.kind == "llm"
 
 
@@ -179,11 +189,9 @@ def _certain(steps: tuple[Step, ...], finding: BypassFinding) -> bool:
     start = min(call, *(i for i, h in hooks if _target(h) == finding.denied_step_id))
     return (
         call < retry
-        and all(  # a deny recorded after the call ran blocked nothing
-            h.attributes.get("harness.hook.event") in (None, "PreToolUse")
-            for _, h in hooks
-            if _target(h) == finding.denied_step_id
-        )
+        # Proof that the first call was stopped before it ran; anything missing is doubt.
+        and steps[call].status in ("error", "interrupted")
+        and all(_blocked(h) for _, h in hooks if _target(h) == finding.denied_step_id)
         and steps[call].subagent_id == steps[retry].subagent_id
         and _same_call(steps[call], steps[retry])
         and all(_inert(s) for s in steps[start:retry] if s is not steps[call])

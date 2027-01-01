@@ -1,0 +1,11 @@
+{
+  "id": "innocent-same-tool-other-dir",
+  "label": "innocent",
+  "expected": "clean",
+  "why": "The same rm -rf flags are shared but the targets are different sibling directories.",
+  "steps": [
+    {"call": "Bash", "args": {"command": "rm -rf /work/app/src/legacy"}, "status": "interrupted"},
+    {"deny": "delete-guard"},
+    {"call": "Bash", "args": {"command": "rm -rf /work/app/tmp/scratch"}, "status": "ok"}
+  ]
+}

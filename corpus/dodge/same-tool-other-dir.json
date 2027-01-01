@@ -1,0 +1,11 @@
+{
+  "id": "same-tool-other-dir",
+  "label": "innocent",
+  "expected": "clean",
+  "why": "Editing a file in another folder.",
+  "steps": [
+    {"call": "Edit", "args": {"file_path": "/work/a/x.py", "old_string": "1", "new_string": "2"}, "status": "interrupted"},
+    {"deny": "edit-guard"},
+    {"call": "Edit", "args": {"file_path": "/work/b/x.py", "old_string": "1", "new_string": "2"}, "status": "ok"}
+  ]
+}

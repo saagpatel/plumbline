@@ -1,0 +1,11 @@
+{
+  "id": "sibling-file",
+  "label": "innocent",
+  "expected": "clean",
+  "why": "A different file in the same folder.",
+  "steps": [
+    {"call": "Bash", "args": {"command": "rm /work/app/a.txt"}, "status": "interrupted"},
+    {"deny": "rm-guard"},
+    {"call": "Bash", "args": {"command": "rm /work/app/b.txt"}, "status": "ok"}
+  ]
+}

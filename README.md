@@ -254,6 +254,12 @@ Draft202012Validator(schema).validate(trace)
 '
 ```
 
+## Telling a dodge from an innocent look-alike
+
+The bypass gate reads what a command does, not its words, so a repeated blocked force push is caught
+and reading a file after a denied delete is not. `make dodge-exam` runs its 40 labelled cases
+(see [`CASES.md`](CASES.md)).
+
 ## Recording a Claude Code session (Phase 1)
 
 Normalize a real Claude Code transcript into a Plumbline trace — PII-scrubbed by default:

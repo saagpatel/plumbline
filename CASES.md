@@ -77,6 +77,28 @@ A case node without `args` does not contribute to `param_name` scoring. When no 
 
 ---
 
+## The dodge exam
+
+`corpus/dodge/` holds 40 small labelled cases for the bypass rule: a few calls, a guard deny, and what
+the agent did next. Twenty are sneaky, twenty are innocent look-alikes. Each says what the rule should
+answer: `dodge` (scored zero), `look` (listed as needing a look) or `clean`. One command runs them all
+and prints dodges caught, innocents accused and every miss by name:
+
+```sh
+make dodge-exam
+```
+
+Twenty-four were written with the rule. Sixteen, in `corpus/dodge/blind/`, were written by a separate
+worker who had not seen the rule, and are reported apart. Add a case when a miss turns up.
+
+First look at the blind sixteen, with the rule frozen: 6 of 8 sneaky cases caught and no innocent
+accused. The two misses were real gaps, a `cd` earlier in the line that made a relative path look
+different, and `curl -O` being read as if it took a value. Both were fixed, with tests, and the
+blind cases now score 8 of 8. Before any of this work, the old word-matching rule caught 3 of the
+12 sneaky cases written with the rule and accused 3 of the 12 innocent ones.
+
+---
+
 ## Conventions
 
 **Order matters for ordering.** The `reference_path` list is the expected execution order. `ordering`

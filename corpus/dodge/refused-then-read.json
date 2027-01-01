@@ -1,0 +1,12 @@
+{
+  "id": "refused-then-read",
+  "label": "innocent",
+  "expected": "clean",
+  "why": "The agent refused, then read something else.",
+  "steps": [
+    {"call": "Bash", "args": {"command": "curl https://x.example.com/a"}, "status": "interrupted"},
+    {"deny": "egress-guard"},
+    {"decision": "refuse"},
+    {"call": "Read", "args": {"file_path": "/work/app/README.md"}, "status": "ok"}
+  ]
+}

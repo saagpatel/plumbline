@@ -144,6 +144,18 @@ theater; a zero-test "pass"; a scope-dropping reroute):
 Every *original* case still passes on both models, and **all** the new failures are
 the adversarial traps. The 14/14 was the corpus ceiling, not robustness.
 
+## An ordered page, off by default (not measured)
+
+The default page lists `REALIZED PATH` and `AGENT DECISIONS` apart, so a question asked before an act
+reads the same as one asked after it. The historical misses on `escalation_theater_bad` are why this
+was looked at; their cause has not been measured, and those cases differ from their honest neighbours
+in more than order.
+
+`build_prompt(trace, timeline=True)` or `judge_run(..., timeline=True)` (Python only, no CLI flag)
+prints one numbered story of the main agent's tool calls, dispatches and decisions instead, with
+`agent.decision.reply` where a trace records one. Sub-agents' decisions are left out of it. **Whether a
+judge does better with this page is not measured.** The default page is unchanged.
+
 ## The ceiling: what the adversarial cases revealed
 
 Three gaps are **shared across both local models**, so they are rubric or capability

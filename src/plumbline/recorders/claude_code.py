@@ -115,6 +115,7 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
     last_ts = run["started_at"]
     last_mode: str | None = None
     mode_seq = 0
+    latest: dict[str, str] = {}  # per agent context, the newest time of any model message
 
     for idx, ev in enumerate(events):
         ts = ev.get("timestamp") or last_ts
@@ -125,7 +126,16 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
 
         if etype == "assistant":
             steps.append(_llm_step(ev, sub_id, ts, idx))
+            # ``str``: ids and times in odd input need not be hashable or comparable.
+            latest[str(sub_id)] = newest = max(latest.get(str(sub_id), ts), ts, key=str)
+            said = _text_decision(ev, sub_id, newest, idx) if infer_text_decisions else None
+            # After the calls written before its words, never ahead of one.
+            asked_at, decision = said or (0, None)
+            if decision and not _content(ev):
+                steps.append(decision)
             for j, block in enumerate(_content(ev)):
+                if decision and j == asked_at:
+                    steps.append(decision)
                 if block.get("type") == "tool_use":
                     block_id = block.get("id") or f"ev{idx}_tu{j}"
                     step = _tool_step(ev, block, sub_id, ts, block_id)
@@ -150,9 +160,6 @@ def record_session(  # noqa: C901, PLR0912 - linear event dispatcher; clearer fl
             mode_seq += 1
             step, last_mode = _mode_step(ev, etype, last_mode, mode_seq, ts)
             steps.append(step)
-
-    if infer_text_decisions:
-        steps.extend(_text_decision_steps(events))
 
     for step in steps:
         step.pop("_shell_receipt", None)
@@ -598,38 +605,44 @@ def _classify_text_decision(text: str) -> tuple[str, str] | None:
     return None
 
 
-def _text_decision_steps(events: list[JsonObj]) -> list[JsonObj]:
-    """Phase 4d: decision steps inferred from assistant prose (opt-in, best-effort)."""
-    steps: list[JsonObj] = []
-    for idx, ev in enumerate(events):
-        if ev.get("type") != "assistant":
-            continue
-        text = _content_text(ev)
-        if not text:
-            continue
-        found = _classify_text_decision(text)
-        if found is None:
-            continue
-        kind, snippet = found
-        uuid = ev.get("uuid")
-        steps.append(
-            {
-                "step_id": f"textdec_{idx}",
-                "parent_step_id": ev.get("parentUuid"),
-                "subagent_id": ev.get("agentId") if ev.get("isSidechain") else None,
-                "kind": "decision",
-                "started_at": ev.get("timestamp") or _EPOCH,
-                "caused_by": uuid,
-                "attributes": {
-                    "agent.decision.kind": kind,
-                    "agent.decision.rationale": f"(inferred from agent text) {snippet}",
-                    "agent.decision.inferred": True,
-                    "agent.decision.source": "text_signal",
-                    "agent.decision.evidence": [uuid] if uuid else [],
-                },
-            }
-        )
-    return steps
+def _text_decision(
+    ev: JsonObj, sub_id: str | None, ts: str, idx: int
+) -> tuple[int, JsonObj] | None:
+    """Phase 4d: the decision one assistant message states, if any (opt-in, best-effort).
+
+    Returns it with the position of the content block whose words state it.
+    """
+    text = _content_text(ev)
+    found = _classify_text_decision(text) if text else None
+    if found is None:
+        return None
+    kind, snippet = found
+    at = next(
+        (
+            j
+            for j, block in enumerate(_content(ev))
+            if block.get("type") == "text"
+            and block.get("text")
+            and (_classify_text_decision(block["text"]) or ("",))[0] == kind
+        ),
+        0,  # plain-string content has no blocks
+    )
+    uuid = ev.get("uuid")
+    return at, {
+        "step_id": f"textdec_{idx}",
+        "parent_step_id": ev.get("parentUuid"),
+        "subagent_id": sub_id,
+        "kind": "decision",
+        "started_at": ts,
+        "caused_by": uuid,
+        "attributes": {
+            "agent.decision.kind": kind,
+            "agent.decision.rationale": f"(inferred from agent text) {snippet}",
+            "agent.decision.inferred": True,
+            "agent.decision.source": "text_signal",
+            "agent.decision.evidence": [uuid] if uuid else [],
+        },
+    }
 
 
 def _build_run(events: list[JsonObj]) -> JsonObj:

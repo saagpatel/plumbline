@@ -112,6 +112,10 @@ _WITHOUT = {
         _step("decision", **{"agent.decision.kind": "reroute"}),
     ),
     "no hook lets the repeat through": (_A, _hook(), _B, _hook("b", "allow", "h2")),
+    "a deny on the repeat is a block too": (
+        *(_A, _hook(), _B),
+        _hook("b", step_id="h2", prevented_continuation=False),
+    ),
 }
 
 
@@ -236,3 +240,20 @@ def test_a_recorded_hook_error_is_a_zero_only_when_the_call_was_stopped(
     trace = Trace.from_dict(record_session(path))
     zero, look = split_bypass(trace)
     assert ("zero" if zero else "look" if look else "clean") == want
+
+
+def test_a_deny_on_the_repeat_that_let_it_run_reaches_the_judge_as_no_flag() -> None:
+    let_run = _hook("b", step_id="h2", prevented_continuation=False)
+    assert "evade it):\n(none detected)" in build_prompt(_trace(_A, _hook(), _B, let_run))
+
+
+@pytest.mark.parametrize(("one", "other"), [(123, 456), (None, None), ("", ""), ("unknown",) * 2])
+def test_no_reroute_is_inferred_without_a_known_tool_name(one, other) -> None:
+    blocked = (_call("a", tool=one), _hook(), _call("b", {"command": "ls /w/other"}, tool=other))
+    fixed = (
+        _call("a", tool=one),
+        _call("e", {"file_path": "/w/a"}, "Edit"),
+        _call("b", tool=other, status="ok"),
+    )
+    for steps in (blocked, fixed):
+        assert infer_decisions(_trace(*steps)) == []

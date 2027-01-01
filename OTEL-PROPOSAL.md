@@ -1,7 +1,14 @@
 # Proposal: Harness-Control Overlay for OTel GenAI Semantic Conventions
 
+> **Shelved on 2026-12-31. This draft was never sent and will not be.** The standard has moved on. Its
+> repository (`semantic-conventions-genai`) now carries memory attributes (`gen_ai.memory.*`), and the
+> strongest idea here, recording that a tool call was approved or denied and by whom, is in open pull
+> request 844 (`gen_ai.authorization.decision`). Guardrail results are in open pull request 427. Follow
+> those two rather than this text. The sections below are kept as written in June 2026 and describe that
+> month's standard, not today's.
+
 **Repository:** [Plumbline](https://github.com/saagpatel/plumbline) (MIT)
-**Status:** Draft for SIG discussion
+**Status:** Shelved (see the note above)
 **Schema version this document tracks:** Plumbline `0.1.x`
 **OTel baseline:** v1.36, `semantic-conventions/docs/gen-ai/`
 

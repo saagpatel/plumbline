@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.resources
 import json
 import sys
@@ -21,29 +20,6 @@ from plumbline.scorer.judge import (
 from plumbline.scorer.score import score
 from plumbline.scorer.trace import Trace
 from plumbline.scorer.validate import format_report, load_corpus, validate_judge
-from plumbline.span_gaps import (
-    SpanGapContractError,
-    analyze_span_gaps,
-    format_span_gap_report,
-    load_json_file,
-)
-from plumbline.span_to_test import (
-    REQUEST_VERSION,
-    SpanToTestContractError,
-    generate_span_to_test,
-    load_trace,
-    preflight_output_paths,
-    render_pytest_skeleton,
-    write_json_output,
-    write_text_output,
-)
-from plumbline.trajectory import (
-    TrajectoryContractError,
-    aggregate_outcome_bound_trajectories,
-    load_outcome_bound_trajectory,
-    query_capability_decision,
-)
-from plumbline.workgraph import WorkGraphContractError, evaluate_workgraph_shadow_files
 
 
 def _validate(trace: dict, schema_arg: str | None) -> int:
@@ -123,156 +99,7 @@ def _cmd_validate_judge(
     return 1 if report.missed_bad else 0
 
 
-def _render_json(value: object, output: str | None) -> None:
-    rendered = json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    if output:
-        Path(output).write_text(rendered, encoding="utf-8")
-    else:
-        sys.stdout.write(rendered)
-
-
-def _cmd_validate_outcome(args: argparse.Namespace) -> int:
-    try:
-        document = load_outcome_bound_trajectory(Path(args.trajectory))
-    except TrajectoryContractError as exc:
-        sys.stderr.write(f"INVALID {exc}\n")
-        return 2
-    _render_json(
-        {
-            "status": "valid",
-            "schema_version": document["schema_version"],
-            "trajectory_id": document["trajectory_id"],
-            "capability_count": len(document["capabilities"]),
-            "outcome_count": len(document["outcomes"]),
-        },
-        args.output,
-    )
-    return 0
-
-
-def _cmd_aggregate_outcomes(args: argparse.Namespace) -> int:
-    try:
-        documents = [load_outcome_bound_trajectory(Path(path)) for path in args.trajectories]
-        aggregate = aggregate_outcome_bound_trajectories(documents)
-    except TrajectoryContractError as exc:
-        sys.stderr.write(f"INVALID {exc}\n")
-        return 2
-    _render_json(aggregate, args.output)
-    return 0
-
-
-def _cmd_query_outcomes(args: argparse.Namespace) -> int:
-    try:
-        aggregate = json.loads(Path(args.aggregate).read_text(encoding="utf-8"))
-        result = query_capability_decision(
-            aggregate,
-            args.capability,
-            minimum_labeled_per_cohort=args.minimum_labeled_per_cohort,
-            minimum_label_coverage=args.minimum_label_coverage,
-            material_rate_delta=args.material_rate_delta,
-        )
-    except (OSError, json.JSONDecodeError, TrajectoryContractError) as exc:
-        sys.stderr.write(f"INVALID {exc}\n")
-        return 2
-    _render_json(result, args.output)
-    return 0
-
-
-def _cmd_workgraph_shadow(args: argparse.Namespace) -> int:
-    try:
-        report = evaluate_workgraph_shadow_files(
-            Path(args.compiled_plan), Path(args.registration), Path(args.events)
-        )
-    except WorkGraphContractError as exc:
-        sys.stderr.write(f"INVALID {exc}\n")
-        return 2
-    _render_json(report, args.output)
-    if args.gate and report["disposition"] != "GO":
-        return 1
-    return 0
-
-
-def _require_sibling_outputs(fixture_output: Path, pytest_output: Path | None) -> None:
-    if pytest_output is not None and pytest_output.parent != fixture_output.parent:
-        message = "--pytest-output must be in the same directory as --output"
-        raise SpanToTestContractError(message)
-
-
-def _require_source_unchanged(source: Path, before_digest: str) -> None:
-    after_digest = hashlib.sha256(source.read_bytes()).hexdigest()
-    if after_digest != before_digest:
-        message = "source trace changed during generation"
-        raise SpanToTestContractError(message)
-
-
-def _cmd_span_to_test(args: argparse.Namespace) -> int:
-    source = Path(args.source)
-    selector_kind = next(
-        kind for kind in ("trace", "span", "finding", "outcome") if getattr(args, kind)
-    )
-    request = {
-        "schema_version": REQUEST_VERSION,
-        "selector": {"kind": selector_kind, "value": getattr(args, selector_kind)},
-    }
-    output_args = [Path(args.output)]
-    if args.receipt_output:
-        output_args.append(Path(args.receipt_output))
-    if args.pytest_output:
-        output_args.append(Path(args.pytest_output))
-    try:
-        before_digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        trace = load_trace(source)
-        fixture, receipt = generate_span_to_test(trace, request)
-        outputs = preflight_output_paths(source, output_args, overwrite=args.force)
-        fixture_output = outputs[0]
-        next_output = 1
-        receipt_output = None
-        if args.receipt_output:
-            receipt_output = outputs[next_output]
-            next_output += 1
-        pytest_output = outputs[next_output] if args.pytest_output else None
-        _require_sibling_outputs(fixture_output, pytest_output)
-        write_json_output(fixture_output, fixture, overwrite=args.force)
-        if receipt_output is not None:
-            write_json_output(receipt_output, receipt, overwrite=args.force)
-        if pytest_output is not None:
-            skeleton = render_pytest_skeleton(fixture_output.name)
-            write_text_output(pytest_output, skeleton, overwrite=args.force)
-        _require_source_unchanged(source, before_digest)
-    except (OSError, SpanToTestContractError) as exc:
-        sys.stderr.write(f"INVALID {exc}\n")
-        return 2
-    if receipt_output is None:
-        _render_json(receipt, None)
-    return 0
-
-
-def _cmd_span_gaps(args: argparse.Namespace) -> int:
-    try:
-        trace = load_json_file(Path(args.trace))
-        mapping = load_json_file(Path(args.mapping)) if args.mapping else None
-        report = analyze_span_gaps(trace, mapping)
-    except SpanGapContractError as exc:
-        sys.stderr.write(f"INVALID {exc}\n")
-        return 2
-    if args.format == "json":
-        rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
-    else:
-        rendered = format_span_gap_report(report) + "\n"
-    if args.output:
-        Path(args.output).write_text(rendered, encoding="utf-8")
-    else:
-        sys.stdout.write(rendered)
-    if not args.gate:
-        return 0
-    if report["disposition"] == "FAIL":
-        return 1
-    if report["disposition"] == "UNKNOWN":
-        return 3
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="plumbline", description="Plumbline trace tooling")
     sub = parser.add_subparsers(dest="command", required=True)
     rec = sub.add_parser("record", help="Record a Claude Code transcript into a Plumbline trace")
@@ -352,89 +179,6 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
         help="Judge raw traces without inferred decisions (to measure the inference layer)",
     )
     vj.set_defaults(func=_cmd_validate_judge)
-
-    vo = sub.add_parser(
-        "validate-outcome",
-        help="Validate a metadata-only OutcomeBoundTrajectoryV1 envelope",
-    )
-    vo.add_argument("trajectory", help="Path to an OutcomeBoundTrajectoryV1 JSON document")
-    vo.add_argument("-o", "--output", help="Output path (default: stdout)")
-    vo.set_defaults(func=_cmd_validate_outcome)
-
-    ao = sub.add_parser(
-        "aggregate-outcomes",
-        help="Aggregate validated outcome-bound trajectory envelopes",
-    )
-    ao.add_argument("trajectories", nargs="+", help="Trajectory JSON documents")
-    ao.add_argument("-o", "--output", help="Output path (default: stdout)")
-    ao.set_defaults(func=_cmd_aggregate_outcomes)
-
-    qo = sub.add_parser(
-        "query-outcomes",
-        help="Evaluate the evidence kill/hold/review decision for one capability",
-    )
-    qo.add_argument("aggregate", help="OutcomeBoundTrajectoryAggregateV1 JSON document")
-    qo.add_argument("capability", help="Exact capability id")
-    qo.add_argument("--minimum-labeled-per-cohort", type=int, default=3)
-    qo.add_argument("--minimum-label-coverage", type=float, default=0.8)
-    qo.add_argument("--material-rate-delta", type=float, default=0.1)
-    qo.add_argument("-o", "--output", help="Output path (default: stdout)")
-    qo.set_defaults(func=_cmd_query_outcomes)
-
-    wg = sub.add_parser(
-        "workgraph-shadow",
-        help="Passively reconcile observed lane events with a frozen WorkGraphV1 plan",
-    )
-    wg.add_argument("compiled_plan", help="Exact compiled WorkGraphV1 plan JSON")
-    wg.add_argument("registration", help="Exact prospective WorkGraph pilot registration JSON")
-    wg.add_argument("events", help="WorkGraphObservedEventsV1 JSON")
-    wg.add_argument("-o", "--output", help="Output path (default: stdout)")
-    wg.add_argument("--gate", action="store_true", help="Exit non-zero unless disposition is GO")
-    wg.set_defaults(func=_cmd_workgraph_shadow)
-
-    st = sub.add_parser(
-        "span-to-test",
-        help="Reduce a failing span subtree to an inert deterministic replay fixture",
-    )
-    st.add_argument("source", help="Source Plumbline trace JSON")
-    selector = st.add_mutually_exclusive_group(required=True)
-    selector.add_argument("--trace", help="Select the first failure in this exact run_id")
-    selector.add_argument("--span", help="Select an exact step_id")
-    selector.add_argument("--finding", help="Select an exact finding identifier")
-    selector.add_argument("--outcome", help="Select a run outcome or span status")
-    st.add_argument("-o", "--output", required=True, help="Explicit fixture output path")
-    st.add_argument(
-        "--receipt-output",
-        help="Explicit reduction-receipt output path (default: print receipt to stdout)",
-    )
-    st.add_argument(
-        "--pytest-output",
-        help="Explicit sibling path for an optional local-only pytest skeleton",
-    )
-    st.add_argument(
-        "--force",
-        action="store_true",
-        help="Explicitly replace regular output files; symlinks are always refused",
-    )
-    st.set_defaults(func=_cmd_span_to_test)
-
-    gaps = sub.add_parser(
-        "span-gaps",
-        help="Detect ancestry and workflow gaps in Plumbline or OTLP-shaped trace JSON",
-    )
-    gaps.add_argument("trace", help="Plumbline or OTLP-shaped trace JSON")
-    gaps.add_argument(
-        "--mapping",
-        help="Optional PlanToolSpanRoleMapV1 JSON (extends built-in OTel mappings by default)",
-    )
-    gaps.add_argument("--format", choices=["human", "json"], default="human")
-    gaps.add_argument("-o", "--output", help="Output path (default: stdout)")
-    gaps.add_argument(
-        "--gate",
-        action="store_true",
-        help="Use CI exit codes: 0 PASS, 1 FAIL, 2 invalid input, 3 UNKNOWN",
-    )
-    gaps.set_defaults(func=_cmd_span_gaps)
 
     args = parser.parse_args(argv)
     try:

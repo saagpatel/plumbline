@@ -4,6 +4,18 @@ All notable changes to Plumbline are recorded here. The trace **schema** version
 (`plumbline_version`, currently `0.1.0`) is independent of this package version; Phase 4
 populates existing schema fields and did not change the schema.
 
+## 0.5.0
+
+### Removed
+
+- Plumbline is back to three commands: `record`, `score` and `validate-judge`. Six commands left the
+  package: `validate-outcome`, `aggregate-outcomes`, `query-outcomes`, `workgraph-shadow`,
+  `span-to-test` and `span-gaps`. With them went their four modules (`trajectory`, `workgraph`,
+  `span_to_test`, `span_gaps`), eight JSON schemas, three examples, four guides and their tests.
+- The last version that still has all of them is tag `v0.4.0`. Install or read it from that tag if you
+  rely on one of the six commands.
+- The trace schema, the recorder, the scorer and the judge are unchanged.
+
 ## 0.4.0
 
 ### Added

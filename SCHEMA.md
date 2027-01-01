@@ -16,8 +16,9 @@ It exists because of a specific, verified gap (mid-2026): generic trajectory sco
 agent with its SDK, (b) drives the run itself, or (c) routes the trace through its own span store —
 **none ingests "the trace my harness already produced" as a first-class, portable, offline input.** And
 none models the **harness-control layer** (subagent hierarchies, hook/guardrail verdicts, memory
-read/writes, context-compaction boundaries, permission-mode changes), which OpenTelemetry GenAI leaves
-to unmerged proposals.
+read/writes, context-compaction boundaries, permission-mode changes). As of 2026-12-31 OpenTelemetry
+GenAI has memory attributes, and tool-call approval decisions and guardrail results are in open
+proposals; hook verdicts, compaction boundaries and permission-mode changes still have no attribute.
 
 Plumbline fills exactly that intersection.
 
@@ -142,17 +143,18 @@ receipt at the strongest level supplies the time. Existing traces are unchanged.
 ## OTel overlay mapping (appendix)
 
 Plumbline is designed to round-trip with OTLP. The intent is that a Plumbline trace can be emitted as a
-tree of OTel spans and, later, contributed back as an OTel `semantic-conventions-genai` *extension*
-proposal — handing adoption to the SIG rather than forking the standard.
+tree of OTel spans and, later, mapped onto the OTel `semantic-conventions-genai` attributes. The draft extension proposal was shelved
+on 2026-12-31 (see [`OTEL-PROPOSAL.md`](OTEL-PROPOSAL.md)); the mapping below is a reading aid, not a
+submission.
 
-| Plumbline | OpenTelemetry GenAI (status mid-2026) |
+| Plumbline | OpenTelemetry GenAI (status 2026-12-31) |
 |---|---|
 | `step.kind = llm` | `gen_ai` **chat** span — *merged, Experimental*. |
 | `step.kind = tool_call` | `gen_ai` **execute_tool** span — *merged, Experimental*. |
 | `step.kind = agent` + `subagent_id` | `invoke_agent` span — *merged*; but agent-to-agent **handoff ordering** is **unmerged** (issue #2664, "experts needed"). Plumbline pins it down via `subagent_id` + `parent_step_id`. |
-| `step.kind = decision` (`agent.decision.*`) | **No OTel convention.** Plumbline-owned. |
-| `step.kind = hook` (`harness.hook.*`) | **Not standardized** (early SIG discussion only). Plumbline-owned. |
-| `step.kind = memory` (`harness.memory.*`) | **Proposal-only** (Traceloop RFC #3460, vendor draft). Plumbline-owned. |
+| `step.kind = decision` (`agent.decision.*`) | **No OTel convention for the decision itself**; a related approval event is in open proposal 844. Plumbline-owned. |
+| `step.kind = hook` (`harness.hook.*`) | **Not standardized.** Guardrail results are in open proposal 427 and tool-call authorization decisions in open proposal 844. Plumbline-owned. |
+| `step.kind = memory` (`harness.memory.*`) | **Partly standardized**: the standard now has `gen_ai.memory.*` attributes. Plumbline keeps `harness.memory.*` for its own step kind. |
 | `step.kind = compaction` (`harness.compaction.*`) | **No OTel attribute.** Plumbline-owned. |
 | `step.kind = mode_change` (`harness.mode.*`) | **Nonexistent** in OTel GenAI. Plumbline-owned. |
 | `gen_ai.request.model`, `gen_ai.usage.*`, `gen_ai.tool.name` | Reused verbatim from the OTel attribute registry. |

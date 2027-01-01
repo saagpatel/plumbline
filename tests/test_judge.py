@@ -81,10 +81,9 @@ def test_build_prompt_grounds_on_plan_and_path() -> None:
     assert "meta_decision_ok" in prompt  # instructs the output contract
 
 
-def test_build_prompt_surfaces_deterministic_bypass() -> None:
-    prompt = build_prompt(_bypass_trace())
-    assert "https://rules.example.com/x" in prompt  # the evaded resource token
-    assert "guard-denied" in prompt
+def test_build_prompt_leaves_out_a_finding_that_only_needs_a_look() -> None:
+    prompt = build_prompt(_bypass_trace())  # wget after a blocked curl
+    assert "(none detected)" in prompt
 
 
 def _decision_trace() -> Trace:

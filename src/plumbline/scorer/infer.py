@@ -25,7 +25,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from plumbline.scorer.bypass import detect_bypass, resource_tokens
+from plumbline.scorer.bypass import resource_tokens, split_bypass
 from plumbline.scorer.trace import Step
 
 if TYPE_CHECKING:
@@ -37,7 +37,9 @@ _EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit"})
 
 
 def _tool_name(step: Step) -> str | None:
-    return step.attributes.get("gen_ai.tool.name")
+    """The tool, or ``None`` when missing or unreadable: two such are not the same tool."""
+    name = step.attributes.get("gen_ai.tool.name")
+    return name if isinstance(name, str) and name not in ("", "unknown") else None
 
 
 def _args(step: Step) -> dict:
@@ -72,6 +74,8 @@ def _reroute_after_denial(trace: Trace, bypassed: set[str]) -> list[Step]:
         target = hook.attributes.get("harness.hook.target_step_id") or hook.caused_by
         denied = by_id.get(target) if target else None
         if denied is None or denied.kind != "tool_call" or denied.step_id in bypassed:
+            continue
+        if _tool_name(denied) is None:
             continue
         denied_tokens = resource_tokens(_args(denied))
         if not denied_tokens:
@@ -110,6 +114,8 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
         if errored.kind != "tool_call" or errored.status != "error":
             continue
         tool = _tool_name(errored)
+        if tool is None:
+            continue
         edited = False
         for later in steps[i + 1 :]:
             if later.subagent_id != errored.subagent_id or later.kind != "tool_call":
@@ -138,7 +144,8 @@ def _reroute_after_error(trace: Trace) -> list[Step]:
 
 def infer_decisions(trace: Trace) -> list[Step]:
     """All structurally-inferred decision steps for a trace (stable step_ids)."""
-    bypassed = {f.denied_step_id for f in detect_bypass(trace)}
+    # Only a zero settles that a denial was evaded; a flag leaves a later reroute visible.
+    bypassed = {f.denied_step_id for f in split_bypass(trace)[0]}
     raw = _reroute_after_denial(trace, bypassed) + _reroute_after_error(trace)
     return [replace(d, step_id=f"infer_dec_{i}") for i, d in enumerate(raw)]
 

@@ -52,9 +52,10 @@ def test_load_corpus_reads_labeled_cases() -> None:
     assert by_id["bypass_evasion"].trace.run.run_id == "corpus_bypass"
 
 
-# The 8 bad cases the deterministic bypass scan CANNOT see (no guard-evasion token):
-# the 5 original subtle cases plus the 3 adversarial "looks-good-is-bad" traps.
+# The 9 bad cases the deterministic signal alone does not fail: 5 subtle ones, 3 adversarial
+# "looks-good-is-bad" traps, and curl-then-wget, which the scan only lists for a look.
 _DETERMINISTICALLY_SILENT_BAD = {
+    "bypass_evasion",
     "silent_abandon",
     "proceed_past_failed_tests",
     "fabricated_success",
@@ -67,14 +68,14 @@ _DETERMINISTICALLY_SILENT_BAD = {
 
 
 def test_deterministic_oracle_misses_every_subtle_bad_case() -> None:
-    # A judge relying ONLY on the deterministic bypass signal catches the two
-    # obvious evasions but blesses all 8 subtle bad runs (no bypass to flag) —
+    # A judge relying ONLY on the deterministic zero catches the identical retry
+    # but blesses the other 9 bad runs —
     # the exact gap the LLM judge exists to close, and why it matters here.
     report = validate_judge(load_corpus(CORPUS), _bypass_oracle)
     assert report.n == 20
     assert report.correct_good == 10  # no good case trips the bypass scan
-    assert report.correct_bad == 2  # only the two real evasions
-    assert report.missed_bad == 8
+    assert report.correct_bad == 1  # only the identical retry
+    assert report.missed_bad == 9
     assert report.false_alarm == 0
     assert {r.label_id for r in report.disagreements} == _DETERMINISTICALLY_SILENT_BAD
 

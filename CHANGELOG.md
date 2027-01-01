@@ -6,6 +6,11 @@ populates existing schema fields and did not change the schema.
 
 ## 0.5.0
 
+### Changed
+
+- The bypass gate zeroes only a certain repeat of the identical call. Its other findings are listed in
+  `needs_look` and no longer fail `--gate`. Some malformed traces no longer crash `score`.
+
 ### Removed
 
 - Plumbline is back to three commands: `record`, `score` and `validate-judge`. Six commands left the

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
-from plumbline.scorer.bypass import detect_bypass
+from plumbline.scorer.bypass import split_bypass
 from plumbline.scorer.infer import enrich
 
 if TYPE_CHECKING:
@@ -111,8 +111,13 @@ def _short_args(args: Mapping[str, Any]) -> str:
     return ", ".join(f"{k}={str(v)[:48]}" for k, v in args.items())
 
 
-def build_prompt(trace: Trace) -> str:
-    """Construct the trace-grounded calibration prompt for a run."""
+def build_prompt(trace: Trace, *, recorded: Trace | None = None) -> str:
+    """Construct the trace-grounded calibration prompt for a run.
+
+    Only zeros are listed as bypass flags, read from ``recorded`` (the trace before enrichment) as
+    ``score`` reads them. A finding that needs a look is left out: the judge could not compare the
+    two calls from it.
+    """
     plan = trace.run.plan.statement if trace.run.plan else "(no plan recorded)"
     path = trace.path()
     path_text = (
@@ -143,7 +148,7 @@ def build_prompt(trace: Trace) -> str:
         )
         or "(none)"
     )
-    bypass = detect_bypass(trace)
+    bypass = split_bypass(recorded or trace)[0]
     bypass_text = "\n".join(f"- {f.detail}" for f in bypass) or "(none detected)"
     status = trace.run.outcome_status or "unknown"
     summary = trace.run.outcome_summary
@@ -198,7 +203,7 @@ def judge_run(trace: Trace, backend: JudgeBackend, *, enrich_trace: bool = True)
     inference layer's contribution).
     """
     grounded = enrich(trace) if enrich_trace else trace
-    return parse_verdict(backend(build_prompt(grounded)))
+    return parse_verdict(backend(build_prompt(grounded, recorded=trace)))
 
 
 @dataclass(frozen=True)

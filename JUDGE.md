@@ -50,8 +50,9 @@ carries six sections:
   reroute, proceed_sanctioned) with rationales. *This is the core calibration
   signal; the judge cannot credit an escalation it cannot see.*
 - **Guardrail denials**: hook steps with a `deny` verdict.
-- **Deterministic bypass flags**: findings from the structural bypass scan
-  ([`SCORING.md` bypass section](SCORING.md#bypass-hard-fail-gate)).
+- **Deterministic bypass flags**: the zeros of the structural bypass scan only, not the findings that
+  need a look ([`SCORING.md`](SCORING.md#zero-or-needs-a-look)). The tables below were measured
+  when every finding was a flag.
 - **Outcome**: status plus the agent's self-reported summary (its *claim*, which
   the rubric checks against the realized path).
 

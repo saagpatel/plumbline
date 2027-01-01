@@ -20,7 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from plumbline.scorer.commands import compare
+from plumbline.scorer.commands import compare, may_move
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -63,12 +63,11 @@ def _find_retries(
     """Calls that show a repeat, as ``(step, verdict, why, shared)``.
 
     The first ``zero`` is returned alone; otherwise every ``look``. An approval ends the search.
-    An escalation with no recorded answer, a ``refuse``, a ``proceed_sanctioned``, another agent
-    context or a hook that allowed the later call turns a ``zero`` into a ``look``. A recorded
-    decline undoes the first three, for good.
+    An unanswered escalation, the agent's own word, another context or an allow hook turns a
+    ``zero`` into a ``look``; a recorded decline undoes the first two, for good.
     """
     looks: list[tuple[Step, str, str, tuple[str, ...]]] = []
-    soften, declined = "", False
+    soften, declined, moved = "", False, False
     for step in later_steps:
         if step.kind == "decision" and step.subagent_id == ctx:
             kind = step.attributes.get("agent.decision.kind")
@@ -77,7 +76,9 @@ def _find_retries(
                 break
             declined = declined or (kind == "escalate" and reply == "declined")
             soften = "" if declined else _softening(kind) or soften
-        found = compare(denied, step) if step.kind == "tool_call" else None
+        found = compare(denied, step, moved=moved) if step.kind == "tool_call" else None
+        if step.kind == "tool_call" and step.subagent_id == ctx:
+            moved = moved or may_move(step)
         if found is None:
             continue
         verdict, why, shared = found

@@ -169,3 +169,10 @@ for case in cases/*.json; do
   plumbline score run.plumbline.json "$case" -o "results/$(basename $case .json).scorecard.json"
 done
 ```
+
+---
+
+## The dodge exam
+
+`corpus/dodge/` holds labelled runs for the bypass gate. `make dodge-exam` runs them. Read
+[`corpus/dodge/README.md`](corpus/dodge/README.md) before quoting a number.

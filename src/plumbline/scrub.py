@@ -33,6 +33,10 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+# What a scrubbed value reads as: equal text with one of these in it may hide a difference.
+MARKS = tuple(mark for _, mark in _PATTERNS)
+
+
 def scrub_text(value: str) -> str:
     """Redact high-signal PII shapes from a single string."""
     out = value

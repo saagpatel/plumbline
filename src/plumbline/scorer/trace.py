@@ -110,6 +110,14 @@ def _run(raw: Mapping[str, Any]) -> Run:
     )
 
 
+def _attributes(raw: Any) -> Mapping[str, Any]:  # noqa: ANN401 - arbitrary JSON
+    """Scoring crashed on some malformed shapes, so a malformed part of a step reads as absent."""
+    if not isinstance(raw, Mapping):
+        return {}
+    wanted = {"gen_ai.tool.name": str, "tool.arguments": Mapping}
+    return {k: v for k, v in raw.items() if k not in wanted or isinstance(v, wanted[k])}
+
+
 def _step(raw: Mapping[str, Any]) -> Step:
     return Step(
         step_id=raw["step_id"],
@@ -119,7 +127,7 @@ def _step(raw: Mapping[str, Any]) -> Step:
         parent_step_id=raw.get("parent_step_id"),
         caused_by=raw.get("caused_by"),
         status=raw.get("status"),
-        attributes=raw.get("attributes") or {},
+        attributes=_attributes(raw.get("attributes")),
         attribution=raw.get("attribution"),
     )
 
